@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using POS.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using POS.Domain.Entities;
 using POS.Domain.Enums;
 using POS.Domain.Common;
@@ -153,6 +154,16 @@ public class RetailOsDbContext : DbContext
         base.OnConfiguring(optionsBuilder);
     }
 
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        base.ConfigureConventions(configurationBuilder);
+
+        configurationBuilder.Properties<DateTimeOffset>()
+            .HaveConversion<DateTimeOffsetToUtcConverter>();
+        configurationBuilder.Properties<DateTimeOffset?>()
+            .HaveConversion<NullableDateTimeOffsetToUtcConverter>();
+    }
+
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         UpdateTimestamps();
@@ -177,4 +188,24 @@ public class RetailOsDbContext : DbContext
                 entry.Entity.CreatedAt = DateTimeOffset.UtcNow;
         }
     }
+}
+
+/// <summary>
+/// Normalizes all <see cref="DateTimeOffset"/> values to UTC before writing to PostgreSQL timestamptz columns.
+/// </summary>
+public sealed class DateTimeOffsetToUtcConverter : ValueConverter<DateTimeOffset, DateTimeOffset>
+{
+    public DateTimeOffsetToUtcConverter()
+        : base(v => v.ToUniversalTime(), v => v.ToUniversalTime()) { }
+}
+
+/// <summary>
+/// Normalizes all nullable <see cref="DateTimeOffset"/> values to UTC before writing to PostgreSQL timestamptz columns.
+/// </summary>
+public sealed class NullableDateTimeOffsetToUtcConverter : ValueConverter<DateTimeOffset?, DateTimeOffset?>
+{
+    public NullableDateTimeOffsetToUtcConverter()
+        : base(
+            v => v.HasValue ? v.Value.ToUniversalTime() : v,
+            v => v.HasValue ? v.Value.ToUniversalTime() : v) { }
 }

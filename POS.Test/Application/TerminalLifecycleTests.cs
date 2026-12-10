@@ -7,6 +7,7 @@ using AutoMapper;
 using FluentAssertions;
 using NSubstitute;
 using POS.Application.Commands.Auth.LoginAdmin;
+using POS.Application.Commands.TenantSubscription.Update;
 using POS.Application.Commands.Terminal.Create;
 using POS.Application.Commands.Terminal.Disconnect;
 using POS.Application.Commands.Terminal.Pair;
@@ -229,5 +230,117 @@ public class TerminalLifecycleTests
         // Assert
         await act.Should().ThrowAsync<UnauthorizedAccessException>()
             .WithMessage("*expired*");
+    }
+
+    [Fact]
+    public async Task UpdateSubscription_Should_NormalizeCurrentPeriodEndToUtc_AndSyncTrialEndsAt()
+    {
+        // Arrange
+        var tenantId = Guid.NewGuid();
+        var nonUtcEnd = new DateTimeOffset(2027, 4, 30, 0, 0, 0, TimeSpan.FromHours(1));
+        var existing = new TenantSubscription
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            Plan = SubscriptionPlan.Starter,
+            Status = SubscriptionStatus.Trial,
+            CurrentPeriodStart = DateTimeOffset.UtcNow.AddDays(-10),
+            CurrentPeriodEnd = DateTimeOffset.UtcNow.AddDays(20),
+            TrialEndsAt = DateTimeOffset.UtcNow.AddDays(20)
+        };
+
+        var dto = new UpdateSubscriptionDto
+        {
+            Plan = SubscriptionPlan.Starter,
+            Status = SubscriptionStatus.Trial,
+            BillingCycle = BillingCycle.Monthly,
+            MaxStores = 1,
+            MaxStaff = 5,
+            MaxTerminals = 2,
+            MonthlyPrice = 0m,
+            CurrentPeriodEnd = nonUtcEnd
+        };
+
+        _subRepo.GetByTenantAsync(tenantId).Returns(existing);
+        _mapper.When(m => m.Map(dto, existing)).Do(_ =>
+        {
+            existing.Plan = dto.Plan;
+            existing.Status = dto.Status;
+            existing.BillingCycle = dto.BillingCycle;
+            existing.MaxStores = dto.MaxStores;
+            existing.MaxStaff = dto.MaxStaff;
+            existing.MaxTerminals = dto.MaxTerminals;
+            existing.MonthlyPrice = dto.MonthlyPrice;
+            existing.CurrentPeriodEnd = dto.CurrentPeriodEnd;
+        });
+        _mapper.Map<TenantSubscriptionDto>(existing).Returns(_ => new TenantSubscriptionDto
+        {
+            Id = existing.Id,
+            TenantId = existing.TenantId,
+            Status = existing.Status,
+            CurrentPeriodEnd = existing.CurrentPeriodEnd,
+            TrialEndsAt = existing.TrialEndsAt
+        });
+
+        var handler = new UpdateSubscriptionCommandHandler(_subRepo, _uow, _mapper);
+
+        // Act
+        var result = await handler.Handle(new UpdateSubscriptionCommand(tenantId, dto), CancellationToken.None);
+
+        // Assert
+        existing.CurrentPeriodEnd.Offset.Should().Be(TimeSpan.Zero);
+        existing.CurrentPeriodEnd.Should().Be(nonUtcEnd.ToUniversalTime());
+        existing.TrialEndsAt.Should().Be(existing.CurrentPeriodEnd);
+        result.CurrentPeriodEnd.Offset.Should().Be(TimeSpan.Zero);
+        _subRepo.Received(1).Update(existing);
+        await _uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task UpdateSubscription_Should_NormalizeToUtc_WhenCreatingMissingSubscription()
+    {
+        // Arrange
+        var tenantId = Guid.NewGuid();
+        var nonUtcEnd = new DateTimeOffset(2027, 4, 30, 0, 0, 0, TimeSpan.FromHours(1));
+        TenantSubscription? created = null;
+
+        _subRepo.GetByTenantAsync(tenantId).Returns((TenantSubscription?)null);
+        await _subRepo.AddAsync(Arg.Do<TenantSubscription>(s => created = s));
+        _mapper.Map<TenantSubscriptionDto>(Arg.Any<TenantSubscription>()).Returns(ci =>
+        {
+            var s = ci.Arg<TenantSubscription>();
+            return new TenantSubscriptionDto
+            {
+                TenantId = s.TenantId,
+                Status = s.Status,
+                CurrentPeriodEnd = s.CurrentPeriodEnd,
+                TrialEndsAt = s.TrialEndsAt
+            };
+        });
+
+        var dto = new UpdateSubscriptionDto
+        {
+            Plan = SubscriptionPlan.Starter,
+            Status = SubscriptionStatus.Trial,
+            BillingCycle = BillingCycle.Monthly,
+            MaxStores = 1,
+            MaxStaff = 5,
+            MaxTerminals = 2,
+            MonthlyPrice = 0m,
+            CurrentPeriodEnd = nonUtcEnd
+        };
+
+        var handler = new UpdateSubscriptionCommandHandler(_subRepo, _uow, _mapper);
+
+        // Act
+        var result = await handler.Handle(new UpdateSubscriptionCommand(tenantId, dto), CancellationToken.None);
+
+        // Assert
+        created.Should().NotBeNull();
+        created!.CurrentPeriodEnd.Offset.Should().Be(TimeSpan.Zero);
+        created.CurrentPeriodEnd.Should().Be(nonUtcEnd.ToUniversalTime());
+        created.TrialEndsAt.Should().Be(created.CurrentPeriodEnd);
+        result.CurrentPeriodEnd.Offset.Should().Be(TimeSpan.Zero);
+        await _uow.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 }
