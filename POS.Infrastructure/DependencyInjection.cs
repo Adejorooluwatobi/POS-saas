@@ -51,6 +51,8 @@ public static class DependencyInjection
         services.AddScoped<IStockMovementRepository, StockMovementRepository>();
         services.AddScoped<ITenantRepository, TenantRepository>();
         services.AddScoped<ILoyaltyLedgerRepository, LoyaltyLedgerRepository>();
+        services.AddScoped<IAiChatSessionRepository, AiChatSessionRepository>();
+        services.AddScoped<IAiChatMessageRepository, AiChatMessageRepository>();
 
         return services;
     }

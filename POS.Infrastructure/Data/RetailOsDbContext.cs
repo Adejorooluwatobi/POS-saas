@@ -56,6 +56,8 @@ public class RetailOsDbContext : DbContext
     public DbSet<StockRequisitionItem> StockRequisitionItems => Set<StockRequisitionItem>();
     public DbSet<InventoryBatch> InventoryBatches => Set<InventoryBatch>();
     public DbSet<GiftCardTransaction> GiftCardTransactions => Set<GiftCardTransaction>();
+    public DbSet<AiChatSession> AiChatSessions => Set<AiChatSession>();
+    public DbSet<AiChatMessage> AiChatMessages => Set<AiChatMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -126,6 +128,12 @@ public class RetailOsDbContext : DbContext
         modelBuilder.Entity<StockMovement>().HasQueryFilter(m =>
             (_tenant.TenantId == null || m.TenantId == _tenant.TenantId) &&
             (_tenant.StoreId == null || m.StoreId == _tenant.StoreId));
+
+        // Account-scoped private AI Chat History (follows the user across any device/browser)
+        modelBuilder.Entity<AiChatSession>().HasQueryFilter(s =>
+            !s.IsArchived && (_tenant.UserId == null || s.UserId == _tenant.UserId));
+        modelBuilder.Entity<AiChatMessage>().HasQueryFilter(m =>
+            !m.Session.IsArchived && (_tenant.UserId == null || m.Session.UserId == _tenant.UserId));
 
         // ── Npgsql ENUM MAPPINGS ─────────────────────────────────────────────
         modelBuilder.HasPostgresEnum<TerminalStatus>();

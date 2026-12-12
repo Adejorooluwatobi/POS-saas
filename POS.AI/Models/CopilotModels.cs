@@ -22,7 +22,8 @@ public record CopilotChatRequestDto(
     Guid? StoreId = null,
     string? CurrentPage = null,
     List<CopilotHistoryMessageDto>? History = null,
-    string? PreferredProvider = null // "Auto" | "Gemini" | "Groq" | "Offline"
+    string? PreferredProvider = null, // "Auto" | "Gemini" | "Groq" | "Offline"
+    Guid? SessionId = null
 );
 
 public record CopilotActionCardDto(
@@ -45,7 +46,45 @@ public record CopilotChatResponseDto(
     DateTimeOffset Timestamp,
     bool IsQuotaWarning = false,
     string? QuotaAlertBanner = null,
-    bool AllCloudQuotasExhausted = false
+    bool AllCloudQuotasExhausted = false,
+    Guid? SessionId = null
+);
+
+// Account-Synced PostgreSQL Chat History DTOs
+public record AiChatSessionSummaryDto(
+    Guid Id,
+    string Title,
+    Guid? StoreId,
+    int MessageCount,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt
+);
+
+public record AiChatMessageDto(
+    Guid Id,
+    string Role,
+    string Text,
+    string? Provider,
+    List<string> Tools,
+    List<object> ActionCards,
+    DateTimeOffset CreatedAt
+);
+
+public record AiChatSessionDetailDto(
+    Guid Id,
+    string Title,
+    Guid? StoreId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    List<AiChatMessageDto> Messages
+);
+
+public record AppendAiChatMessageRequestDto(
+    string Role,
+    string Text,
+    string? Provider = null,
+    List<string>? Tools = null,
+    List<object>? ActionCards = null
 );
 
 // ── 1. Gift Card Batch, Print & Security DTOs ─────────────────────────────

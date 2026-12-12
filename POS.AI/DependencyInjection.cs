@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using POS.AI.Agents;
 using POS.AI.Agents.Tools;
 using POS.AI.Configuration;
+using POS.AI.History;
 using POS.AI.MachineLearning.AnomalyDetection;
 using POS.AI.MachineLearning.Categorization;
 using POS.AI.MachineLearning.Forecasting;
@@ -68,6 +69,7 @@ public static class DependencyInjection
         services.AddScoped<IPosAiToolModule>(sp => sp.GetRequiredService<OperationsAndIntelligenceAiTools>());
 
         services.AddScoped<IPosCopilotOrchestrator, PosCopilotOrchestrator>();
+        services.AddScoped<IAiChatHistoryService, AiChatHistoryService>();
 
         return services;
     }

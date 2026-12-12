@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.AI.Agents;
 using POS.AI.Agents.Tools;
+using POS.AI.History;
 using POS.AI.MachineLearning.AnomalyDetection;
 using POS.AI.MachineLearning.Categorization;
 using POS.AI.MachineLearning.Forecasting;
@@ -33,6 +34,7 @@ public class AiController : ControllerBase
     private readonly IPeopleAndOrgAiTools _peopleTools;
     private readonly IMarketingAndSupplyChainAiTools _marketingTools;
     private readonly IOperationsAndIntelligenceAiTools _opsTools;
+    private readonly IAiChatHistoryService _chatHistoryService;
 
     public AiController(
         IAiProviderManager providerManager,
@@ -48,7 +50,8 @@ public class AiController : ControllerBase
         ITenantAndDirectoryAiTools directoryTools,
         IPeopleAndOrgAiTools peopleTools,
         IMarketingAndSupplyChainAiTools marketingTools,
-        IOperationsAndIntelligenceAiTools opsTools)
+        IOperationsAndIntelligenceAiTools opsTools,
+        IAiChatHistoryService chatHistoryService)
     {
         _providerManager = providerManager;
         _categorizerService = categorizerService;
@@ -64,6 +67,7 @@ public class AiController : ControllerBase
         _peopleTools = peopleTools;
         _marketingTools = marketingTools;
         _opsTools = opsTools;
+        _chatHistoryService = chatHistoryService;
     }
 
     // ── Phase 1: System & Multi-Provider Status ────────────────────────────
@@ -133,7 +137,73 @@ public class AiController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.Prompt))
             return BadRequest(new { message = "Prompt is required." });
 
-        return Ok(await _copilotOrchestrator.ProcessPromptAsync(request, cancellationToken));
+        var response = await _copilotOrchestrator.ProcessPromptAsync(request, cancellationToken);
+
+        try
+        {
+            var savedSessionId = await _chatHistoryService.SaveTurnAsync(
+                request.SessionId,
+                request.StoreId,
+                request.Prompt,
+                response,
+                cancellationToken);
+
+            if (savedSessionId.HasValue)
+            {
+                response = response with { SessionId = savedSessionId };
+            }
+        }
+        catch
+        {
+            // Never block AI chat response if history persistence hits a transient issue
+        }
+
+        return Ok(response);
+    }
+
+    // ── Account-Synced PostgreSQL AI Chat History Endpoints ───────────────
+
+    [HttpGet("history/sessions")]
+    public async Task<IActionResult> GetChatHistorySessions(
+        [FromQuery] string? search = null,
+        [FromQuery] int limit = 30,
+        CancellationToken cancellationToken = default)
+        => Ok(await _chatHistoryService.ListSessionsAsync(search, limit, cancellationToken));
+
+    [HttpGet("history/sessions/{sessionId:guid}")]
+    public async Task<IActionResult> GetChatHistorySessionDetail(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var detail = await _chatHistoryService.GetSessionDetailAsync(sessionId, cancellationToken);
+        return detail == null ? NotFound() : Ok(detail);
+    }
+
+    [HttpPost("history/sessions/{sessionId:guid}/messages")]
+    public async Task<IActionResult> AppendChatHistoryMessage(
+        Guid sessionId,
+        [FromBody] AppendAiChatMessageRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var ok = await _chatHistoryService.AppendMessageAsync(sessionId, request, cancellationToken);
+        return ok ? Ok(new { saved = true }) : NotFound();
+    }
+
+    [HttpDelete("history/sessions/{sessionId:guid}")]
+    public async Task<IActionResult> ArchiveChatHistorySession(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var ok = await _chatHistoryService.ArchiveSessionAsync(sessionId, cancellationToken);
+        return ok ? Ok(new { archived = true }) : NotFound();
+    }
+
+    [HttpDelete("history/sessions")]
+    public async Task<IActionResult> ClearAllChatHistorySessions(
+        CancellationToken cancellationToken = default)
+    {
+        var archivedCount = await _chatHistoryService.ArchiveAllSessionsAsync(cancellationToken);
+        return Ok(new { archivedCount });
     }
 
     // 1. Gift Cards Batch (1-5,000 cards), Print Sheets, Empty Balance Audit & Block/Replace
