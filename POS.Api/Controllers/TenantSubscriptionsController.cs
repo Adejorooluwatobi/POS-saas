@@ -1,6 +1,7 @@
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using POS.Application.Commands.TenantSubscription.Cancel;
 using POS.Application.Commands.TenantSubscription.Update;
 using POS.Application.DTOs;
@@ -14,7 +15,13 @@ namespace POS.Api.Controllers;
 public class TenantSubscriptionsController : ControllerBase
 {
     private readonly IMediator _mediator;
-    public TenantSubscriptionsController(IMediator mediator) => _mediator = mediator;
+    private readonly IMemoryCache _cache;
+
+    public TenantSubscriptionsController(IMediator mediator, IMemoryCache cache)
+    {
+        _mediator = mediator;
+        _cache = cache;
+    }
 
     /// <summary>Returns the active subscription for a tenant.</summary>
     [HttpGet("{tenantId:guid}")]
@@ -30,6 +37,7 @@ public class TenantSubscriptionsController : ControllerBase
     public async Task<IActionResult> Update(Guid tenantId, [FromBody] UpdateSubscriptionDto dto)
     {
         var result = await _mediator.Send(new UpdateSubscriptionCommand(tenantId, dto));
+        _cache.Remove($"tenant_sub_status_{tenantId}");
         return Ok(result);
     }
 
@@ -39,6 +47,7 @@ public class TenantSubscriptionsController : ControllerBase
     public async Task<IActionResult> Cancel(Guid tenantId)
     {
         await _mediator.Send(new CancelSubscriptionCommand(tenantId));
+        _cache.Remove($"tenant_sub_status_{tenantId}");
         return NoContent();
     }
 }

@@ -95,7 +95,29 @@ public class MappingProfile : Profile
             .ForMember(d => d.UnitOfMeasure, o => o.MapFrom(s => s.Variants.FirstOrDefault() != null ? s.Variants.FirstOrDefault()!.UnitOfMeasure : "Each"))
             .ForMember(d => d.Barcodes, o => o.MapFrom(s => s.Variants.FirstOrDefault() != null ? s.Variants.FirstOrDefault()!.Barcodes.Select(b => b.BarcodeValue).ToList() : new List<string>()))
             .ForMember(d => d.StoreOverrides, o => o.MapFrom(s => s.StoreOverrides))
-            .ForMember(d => d.Variants, o => o.MapFrom(s => s.Variants));
+            .ForMember(d => d.Variants, o => o.MapFrom(s => s.Variants))
+            .ForMember(d => d.StockLevel, o => o.MapFrom(s => s.Variants.SelectMany(v => v.Inventories).Sum(i => i.QuantityOnHand)))
+            .ForMember(d => d.QuantityReserved, o => o.MapFrom(s => s.Variants.SelectMany(v => v.Inventories).Sum(i => i.QuantityReserved)))
+            .ForMember(d => d.QuantityAvailable, o => o.MapFrom(s => s.Variants.SelectMany(v => v.Inventories).Sum(i => i.QuantityOnHand - i.QuantityReserved)))
+            .ForMember(d => d.LowStockThreshold, o => o.MapFrom(s =>
+                s.Variants.SelectMany(v => v.Inventories).Any(i => i.ReorderPoint > 0)
+                    ? s.Variants.SelectMany(v => v.Inventories).Where(i => i.ReorderPoint > 0).Min(i => i.ReorderPoint)
+                    : (s.Variants.FirstOrDefault() != null ? s.Variants.FirstOrDefault()!.LowStockThreshold : 10)))
+            .ForMember(d => d.StoreStocks, o => o.MapFrom(s =>
+                s.Variants
+                    .SelectMany(v => v.Inventories)
+                    .GroupBy(i => i.StoreId)
+                    .Select(g => new ProductStoreStockDto
+                    {
+                        StoreId = g.Key,
+                        StoreName = g.First().Store != null ? g.First().Store.Name : "Store Branch",
+                        StoreCode = g.First().Store != null ? g.First().Store.Code : "",
+                        QuantityOnHand = g.Sum(i => i.QuantityOnHand),
+                        QuantityReserved = g.Sum(i => i.QuantityReserved),
+                        QuantityAvailable = g.Sum(i => i.QuantityOnHand - i.QuantityReserved),
+                        ReorderPoint = g.Max(i => i.ReorderPoint)
+                    })
+                    .ToList()));
         CreateMap<ProductVariant, ProductVariantDto>();
         CreateMap<StoreProductOverride, StoreProductOverrideDto>();
         CreateMap<CreateProductDto, Product>();

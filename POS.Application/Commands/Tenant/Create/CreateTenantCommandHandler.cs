@@ -50,7 +50,7 @@ public class CreateTenantCommandHandler : IRequestHandler<CreateTenantCommand, T
             "60_DAYS" => now.AddDays(60),
             "90_DAYS" => now.AddDays(90),
             "1_YEAR"  => now.AddYears(1),
-            "CUSTOM" when request.Dto.CustomExpiryDate.HasValue => request.Dto.CustomExpiryDate.Value,
+            "CUSTOM" when request.Dto.CustomExpiryDate.HasValue => request.Dto.CustomExpiryDate.Value.ToUniversalTime(),
             _ => now.AddDays(30)
         };
 

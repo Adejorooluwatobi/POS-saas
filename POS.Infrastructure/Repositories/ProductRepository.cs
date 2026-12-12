@@ -16,7 +16,11 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         return await _context.Products
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
+            .Include(p => p.Variants)
+                .ThenInclude(v => v.Inventories)
+                    .ThenInclude(i => i.Store)
             .Include(p => p.StoreOverrides)
+            .AsSplitQuery()
             .ToListAsync();
     }
 
@@ -25,7 +29,11 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         return await _context.Products
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
+            .Include(p => p.Variants)
+                .ThenInclude(v => v.Inventories)
+                    .ThenInclude(i => i.Store)
             .Include(p => p.StoreOverrides)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(p => p.Id == id);
     }
 
@@ -34,7 +42,11 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
         var query = _context.Products
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
-            .Include(p => p.StoreOverrides);
+            .Include(p => p.Variants)
+                .ThenInclude(v => v.Inventories)
+                    .ThenInclude(i => i.Store)
+            .Include(p => p.StoreOverrides)
+            .AsSplitQuery();
         var count = await query.CountAsync();
         var items = await query.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToListAsync();
 

@@ -25,6 +25,10 @@ public class UpdateSubscriptionCommandHandler : IRequestHandler<UpdateSubscripti
 
         if (entity == null)
         {
+            var periodEnd = request.Dto.CurrentPeriodEnd != default
+                ? request.Dto.CurrentPeriodEnd.ToUniversalTime()
+                : DateTimeOffset.UtcNow.AddYears(1);
+
             // Create a subscription if none exists (e.g., for tenants onboarded before this feature)
             entity = new POS.Domain.Entities.TenantSubscription
             {
@@ -37,15 +41,21 @@ public class UpdateSubscriptionCommandHandler : IRequestHandler<UpdateSubscripti
                 MaxTerminals = request.Dto.MaxTerminals > 0 ? request.Dto.MaxTerminals : 2,
                 MonthlyPrice = request.Dto.MonthlyPrice,
                 CurrentPeriodStart = DateTimeOffset.UtcNow,
-                CurrentPeriodEnd = request.Dto.CurrentPeriodEnd != default
-                    ? request.Dto.CurrentPeriodEnd
-                    : DateTimeOffset.UtcNow.AddYears(1)
+                CurrentPeriodEnd = periodEnd,
+                TrialEndsAt = request.Dto.Status == POS.Domain.Enums.SubscriptionStatus.Trial
+                    ? periodEnd
+                    : null
             };
             await _repository.AddAsync(entity);
         }
         else
         {
             _mapper.Map(request.Dto, entity);
+            entity.CurrentPeriodEnd = entity.CurrentPeriodEnd.ToUniversalTime();
+            if (entity.Status == POS.Domain.Enums.SubscriptionStatus.Trial)
+            {
+                entity.TrialEndsAt = entity.CurrentPeriodEnd;
+            }
             _repository.Update(entity);
         }
 

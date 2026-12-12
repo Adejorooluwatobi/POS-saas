@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using POS.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using POS.Domain.Entities;
 using POS.Domain.Enums;
 using POS.Domain.Common;
@@ -72,7 +73,10 @@ public class RetailOsDbContext : DbContext
         modelBuilder.Entity<Staff>().HasQueryFilter(s => !s.IsDeleted && (_tenant.TenantId == null || s.TenantId == _tenant.TenantId) && (_tenant.StoreId == null || s.StoreId == _tenant.StoreId));
         modelBuilder.Entity<Customer>().HasQueryFilter(c => _tenant.TenantId == null || c.TenantId == _tenant.TenantId);
         modelBuilder.Entity<Category>().HasQueryFilter(c => _tenant.TenantId == null || c.TenantId == _tenant.TenantId);
-        modelBuilder.Entity<Product>().HasQueryFilter(p => (_tenant.TenantId == null || p.TenantId == _tenant.TenantId) && (p.StoreId == null || _tenant.StoreId == null || p.StoreId == _tenant.StoreId));
+        modelBuilder.Entity<Product>().HasQueryFilter(p =>
+            (_tenant.TenantId == null || p.TenantId == _tenant.TenantId) &&
+            (p.StoreId == null || _tenant.StoreId == null || p.StoreId == _tenant.StoreId ||
+             p.Variants.Any(v => v.Inventories.Any(i => i.StoreId == _tenant.StoreId))));
         modelBuilder.Entity<ProductVariant>().HasQueryFilter(v => _tenant.TenantId == null || v.TenantId == _tenant.TenantId);
         modelBuilder.Entity<PricingRule>().HasQueryFilter(p => (_tenant.TenantId == null || p.TenantId == _tenant.TenantId) && (p.StoreId == null || _tenant.StoreId == null || p.StoreId == _tenant.StoreId));
         modelBuilder.Entity<Role>().HasQueryFilter(r => _tenant.TenantId == null || r.TenantId == _tenant.TenantId);
@@ -153,6 +157,16 @@ public class RetailOsDbContext : DbContext
         base.OnConfiguring(optionsBuilder);
     }
 
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        base.ConfigureConventions(configurationBuilder);
+
+        configurationBuilder.Properties<DateTimeOffset>()
+            .HaveConversion<DateTimeOffsetToUtcConverter>();
+        configurationBuilder.Properties<DateTimeOffset?>()
+            .HaveConversion<NullableDateTimeOffsetToUtcConverter>();
+    }
+
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         UpdateTimestamps();
@@ -177,4 +191,24 @@ public class RetailOsDbContext : DbContext
                 entry.Entity.CreatedAt = DateTimeOffset.UtcNow;
         }
     }
+}
+
+/// <summary>
+/// Normalizes all <see cref="DateTimeOffset"/> values to UTC before writing to PostgreSQL timestamptz columns.
+/// </summary>
+public sealed class DateTimeOffsetToUtcConverter : ValueConverter<DateTimeOffset, DateTimeOffset>
+{
+    public DateTimeOffsetToUtcConverter()
+        : base(v => v.ToUniversalTime(), v => v.ToUniversalTime()) { }
+}
+
+/// <summary>
+/// Normalizes all nullable <see cref="DateTimeOffset"/> values to UTC before writing to PostgreSQL timestamptz columns.
+/// </summary>
+public sealed class NullableDateTimeOffsetToUtcConverter : ValueConverter<DateTimeOffset?, DateTimeOffset?>
+{
+    public NullableDateTimeOffsetToUtcConverter()
+        : base(
+            v => v.HasValue ? v.Value.ToUniversalTime() : v,
+            v => v.HasValue ? v.Value.ToUniversalTime() : v) { }
 }
