@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using POS.Domain.Common;
 using POS.Domain.Entities;
+using POS.Domain.Interfaces;
 using POS.Domain.Repositories;
 using POS.Infrastructure.Data;
 using System;
@@ -15,9 +17,23 @@ public class StockRequisitionRepository : GenericRepository<StockRequisition>, I
     {
     }
 
+    private IQueryable<StockRequisition> BuildTenantScopedQuery()
+    {
+        var tenantContext = _context.GetService<ITenantContext>();
+        var query = _dbSet.IgnoreQueryFilters();
+
+        if (tenantContext.TenantId.HasValue)
+            query = query.Where(r => r.TenantId == tenantContext.TenantId.Value);
+
+        if (tenantContext.StoreId.HasValue)
+            query = query.Where(r => r.RequestingStoreId == tenantContext.StoreId.Value);
+
+        return query;
+    }
+
     public override async Task<StockRequisition?> GetByIdAsync(Guid id)
     {
-        return await _dbSet
+        return await BuildTenantScopedQuery()
             .Include(r => r.RequestingStore)
             .Include(r => r.CreatedBy)
             .Include(r => r.ReviewedBy)
@@ -33,8 +49,9 @@ public class StockRequisitionRepository : GenericRepository<StockRequisition>, I
 
     public override async Task<PagedResult<StockRequisition>> GetPagedAsync(int pageNumber, int pageSize)
     {
-        var count = await _dbSet.CountAsync();
-        var items = await _dbSet
+        var query = BuildTenantScopedQuery();
+        var count = await query.CountAsync();
+        var items = await query
             .Include(r => r.RequestingStore)
             .Include(r => r.CreatedBy)
             .Include(r => r.ReviewedBy)
