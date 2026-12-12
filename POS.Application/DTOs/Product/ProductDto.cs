@@ -26,8 +26,24 @@ public class ProductDto
     public DateTimeOffset UpdatedAt { get; set; }
     public List<string> Barcodes { get; set; } = [];
     public Guid? StoreId { get; set; }
+    public int StockLevel { get; set; }
+    public int QuantityReserved { get; set; }
+    public int QuantityAvailable { get; set; }
+    public int LowStockThreshold { get; set; } = 10;
+    public List<ProductStoreStockDto> StoreStocks { get; set; } = [];
     public List<StoreProductOverrideDto> StoreOverrides { get; set; } = [];
     public List<ProductVariantDto> Variants { get; set; } = [];
+}
+
+public class ProductStoreStockDto
+{
+    public Guid StoreId { get; set; }
+    public string StoreName { get; set; } = default!;
+    public string StoreCode { get; set; } = default!;
+    public int QuantityOnHand { get; set; }
+    public int QuantityReserved { get; set; }
+    public int QuantityAvailable { get; set; }
+    public int ReorderPoint { get; set; }
 }
 
 public class ProductVariantDto
