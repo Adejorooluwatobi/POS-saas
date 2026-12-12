@@ -51,7 +51,7 @@ public class ApproveInventoryOrderCommandHandler : IRequestHandler<ApproveInvent
 
         foreach (var item in order.Items)
         {
-            var variant = await _variantRepository.GetByIdAsync(item.VariantId)
+            var variant = item.Variant ?? await _variantRepository.GetByIdAsync(item.VariantId)
                 ?? throw new KeyNotFoundException($"Variant {item.VariantId} not found.");
 
             var baseVariantId = variant.IsBaseUnit ? variant.Id : variant.BaseVariantId!.Value;

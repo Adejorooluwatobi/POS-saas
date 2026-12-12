@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using POS.Domain.Entities;
+using POS.Domain.Interfaces;
 using POS.Domain.Repositories;
 using POS.Infrastructure.Data;
 
@@ -13,7 +15,15 @@ public class ProductVariantRepository : GenericRepository<ProductVariant>, IProd
 
     public override async Task<ProductVariant?> GetByIdAsync(Guid id)
     {
-        return await _context.ProductVariants
+        var tenantContext = _context.GetService<ITenantContext>();
+        var query = _context.ProductVariants.IgnoreQueryFilters();
+
+        if (tenantContext.TenantId.HasValue)
+        {
+            query = query.Where(v => v.TenantId == tenantContext.TenantId.Value);
+        }
+
+        return await query
             .Include(v => v.Product)
             .FirstOrDefaultAsync(v => v.Id == id);
     }
