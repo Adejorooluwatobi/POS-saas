@@ -4,6 +4,7 @@ using POS.Infrastructure.Data.Interceptors;
 using POS.Infrastructure.Tenancy;
 using POS.Domain.Interfaces;
 using POS.Application;
+using POS.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using POS.Api.Extensions;
@@ -183,9 +184,10 @@ public class Program
                 options.AddPolicy("ConsumerOnly", policy => policy.RequireClaim("system_role", "Consumer"));
             });
 
-            // ── Repositories ───────────────────────────────────────────────────
+            // ── Repositories & AI ──────────────────────────────────────────────
             builder.Services.AddRepositories();
             builder.Services.AddApplicationServices();
+            builder.Services.AddPosAi(builder.Configuration);
 
             // ── Tenancy & Auditing ─────────────────────────────────────────────
             builder.Services.AddHttpContextAccessor();
