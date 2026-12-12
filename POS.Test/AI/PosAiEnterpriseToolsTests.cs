@@ -7,6 +7,7 @@ using FluentAssertions;
 using MediatR;
 using NSubstitute;
 using POS.AI.Agents.Tools;
+using POS.AI.History;
 using POS.AI.Models;
 using POS.Application.Commands.Customer.Create;
 using POS.Application.Commands.InventoryOrder.Create;
@@ -366,5 +367,220 @@ public class PosAiEnterpriseToolsTests
         created.WasCreated.Should().BeTrue();
         created.RequisitionNumber.Should().Be("REQ-20261211-FANTA01");
         created.PromptQuestionOrSummary.Should().Contain("100 unit(s)");
+    }
+
+    [Fact]
+    public async Task PosAi_ChatHistory_CreatesSessionAndSyncsAcrossDevicesForSameManager()
+    {
+        // Arrange: Shared PostgreSQL store simulated across two logins (Work PC + Home Laptop)
+        var tenantId = Guid.NewGuid();
+        var storeId = Guid.NewGuid();
+        var managerUserId = Guid.NewGuid();
+
+        var sessionsStore = new List<AiChatSession>();
+        var sessionRepo = Substitute.For<IAiChatSessionRepository>();
+        sessionRepo.GetQueryable().Returns(_ => sessionsStore.AsQueryable());
+        sessionRepo.AddAsync(Arg.Any<AiChatSession>()).Returns(ci =>
+        {
+            sessionsStore.Add(ci.Arg<AiChatSession>());
+            return Task.CompletedTask;
+        });
+
+        var msgRepo = Substitute.For<IAiChatMessageRepository>();
+        msgRepo.AddAsync(Arg.Any<AiChatMessage>()).Returns(ci =>
+        {
+            var m = ci.Arg<AiChatMessage>();
+            var parent = sessionsStore.First(s => s.Id == m.SessionId);
+            parent.Messages.Add(m);
+            return Task.CompletedTask;
+        });
+
+        var uow = Substitute.For<IUnitOfWork>();
+
+        // Login 1 (Work PC)
+        var workCtx = Substitute.For<ITenantContext>();
+        workCtx.UserId.Returns(managerUserId);
+        workCtx.TenantId.Returns(tenantId);
+        workCtx.StoreId.Returns(storeId);
+        workCtx.IsSuperAdmin.Returns(false);
+
+        var workHistoryService = new AiChatHistoryService(sessionRepo, msgRepo, workCtx, uow);
+
+        var turn1Response = new CopilotChatResponseDto(
+            Prompt: "Track movement order INV-20261212-001",
+            Reply: "Order INV-20261212-001 is InTransit with 50 units of Fanta.",
+            ProviderUsed: "Gemini (gemini-3.5-flash-lite) Live",
+            ExecutedTools: ["MarketingAndSupplyChainAiTools.ListInventoryOrders"],
+            ActionCards: [new CopilotActionCardDto("InventoryOrderList", "Movement Orders", "1 order", "Live DB", "Info", "Open", "/app/inventory/orders", new { count = 1 })],
+            Timestamp: DateTimeOffset.UtcNow);
+
+        var sessionId = await workHistoryService.SaveTurnAsync(null, storeId, turn1Response.Prompt, turn1Response);
+        sessionId.Should().NotBeNull();
+
+        var turn2Response = new CopilotChatResponseDto(
+            Prompt: "Mark it received when it arrives",
+            Reply: "Prepared confirmation card to mark INV-20261212-001 as Received.",
+            ProviderUsed: "Gemini (gemini-3.5-flash-lite) Live",
+            ExecutedTools: ["MarketingAndSupplyChainAiTools.ManageInventoryOrder"],
+            ActionCards: [],
+            Timestamp: DateTimeOffset.UtcNow);
+
+        var sameSessionId = await workHistoryService.SaveTurnAsync(sessionId, storeId, turn2Response.Prompt, turn2Response);
+        sameSessionId.Should().Be(sessionId);
+
+        var appended = await workHistoryService.AppendMessageAsync(sessionId!.Value, new AppendAiChatMessageRequestDto(
+            Role: "assistant",
+            Text: "Order INV-20261212-001 marked as Received!",
+            Provider: "RetailOS AI Agent • Live DB",
+            Tools: ["MarketingAndSupplyChainAiTools.ManageInventoryOrder"]));
+        appended.Should().BeTrue();
+
+        // Act: Login 2 (Home Laptop, fresh service instance, same manager account)
+        var homeCtx = Substitute.For<ITenantContext>();
+        homeCtx.UserId.Returns(managerUserId);
+        homeCtx.TenantId.Returns(tenantId);
+        homeCtx.IsSuperAdmin.Returns(false);
+
+        var homeHistoryService = new AiChatHistoryService(sessionRepo, msgRepo, homeCtx, uow);
+        var syncedSessions = await homeHistoryService.ListSessionsAsync();
+        var syncedDetail = await homeHistoryService.GetSessionDetailAsync(sessionId.Value);
+
+        // Assert: Exact conversation & inline confirmation synced to the manager's account
+        syncedSessions.Should().HaveCount(1);
+        syncedSessions[0].Title.Should().Contain("Track movement order INV-20261212-001");
+        syncedSessions[0].MessageCount.Should().Be(5);
+
+        syncedDetail.Should().NotBeNull();
+        syncedDetail!.Messages.Should().HaveCount(5);
+        syncedDetail.Messages[0].Role.Should().Be("user");
+        syncedDetail.Messages[1].Tools.Should().Contain("MarketingAndSupplyChainAiTools.ListInventoryOrders");
+        syncedDetail.Messages[1].ActionCards.Should().HaveCount(1);
+        syncedDetail.Messages[4].Text.Should().Contain("marked as Received");
+    }
+
+    [Fact]
+    public async Task PosAi_ChatHistory_EnforcesStrictUserPrivacyAndSoftArchive()
+    {
+        // Arrange: Two different staff users in the SAME company/tenant
+        var tenantId = Guid.NewGuid();
+        var managerAId = Guid.NewGuid();
+        var managerBId = Guid.NewGuid();
+
+        var sessionsStore = new List<AiChatSession>();
+        var sessionRepo = Substitute.For<IAiChatSessionRepository>();
+        sessionRepo.GetQueryable().Returns(_ => sessionsStore.AsQueryable());
+        sessionRepo.AddAsync(Arg.Any<AiChatSession>()).Returns(ci =>
+        {
+            sessionsStore.Add(ci.Arg<AiChatSession>());
+            return Task.CompletedTask;
+        });
+
+        var msgRepo = Substitute.For<IAiChatMessageRepository>();
+        msgRepo.AddAsync(Arg.Any<AiChatMessage>()).Returns(ci =>
+        {
+            var m = ci.Arg<AiChatMessage>();
+            var parent = sessionsStore.First(s => s.Id == m.SessionId);
+            parent.Messages.Add(m);
+            return Task.CompletedTask;
+        });
+
+        var uow = Substitute.For<IUnitOfWork>();
+
+        var ctxA = Substitute.For<ITenantContext>();
+        ctxA.UserId.Returns(managerAId);
+        ctxA.TenantId.Returns(tenantId);
+        ctxA.IsSuperAdmin.Returns(false);
+
+        var ctxB = Substitute.For<ITenantContext>();
+        ctxB.UserId.Returns(managerBId);
+        ctxB.TenantId.Returns(tenantId);
+        ctxB.IsSuperAdmin.Returns(false);
+
+        var serviceA = new AiChatHistoryService(sessionRepo, msgRepo, ctxA, uow);
+        var serviceB = new AiChatHistoryService(sessionRepo, msgRepo, ctxB, uow);
+
+        var resp = new CopilotChatResponseDto("Private stock audit", "Audit complete.", "Gemini Live", [], [], DateTimeOffset.UtcNow);
+        var sessionId = await serviceA.SaveTurnAsync(null, null, resp.Prompt, resp);
+        sessionId.Should().NotBeNull();
+
+        // Act: Manager B tries to list, inspect, append to, or archive Manager A's session
+        var bSessions = await serviceB.ListSessionsAsync();
+        var bDetail = await serviceB.GetSessionDetailAsync(sessionId!.Value);
+        var bAppend = await serviceB.AppendMessageAsync(sessionId.Value, new AppendAiChatMessageRequestDto("user", "snooping"));
+        var bArchive = await serviceB.ArchiveSessionAsync(sessionId.Value);
+
+        // Assert: Zero cross-user visibility or modification
+        bSessions.Should().BeEmpty();
+        bDetail.Should().BeNull();
+        bAppend.Should().BeFalse();
+        bArchive.Should().BeFalse();
+
+        // Act: Manager A soft-archives their own session
+        var aArchive = await serviceA.ArchiveSessionAsync(sessionId.Value);
+        var aSessionsAfter = await serviceA.ListSessionsAsync();
+        var aDetailAfter = await serviceA.GetSessionDetailAsync(sessionId.Value);
+
+        // Assert: Soft-archived (row retained with IsArchived = true, hidden from active lists)
+        aArchive.Should().BeTrue();
+        sessionsStore.Should().HaveCount(1);
+        sessionsStore[0].IsArchived.Should().BeTrue();
+        aSessionsAfter.Should().BeEmpty();
+        aDetailAfter.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task PosAi_ChatHistory_ClearAllArchivesOnlyCurrentUsersSessions()
+    {
+        // Arrange: Manager A has 2 chats, Manager B has 1 chat in the same tenant
+        var tenantId = Guid.NewGuid();
+        var managerAId = Guid.NewGuid();
+        var managerBId = Guid.NewGuid();
+
+        var sessionsStore = new List<AiChatSession>();
+        var sessionRepo = Substitute.For<IAiChatSessionRepository>();
+        sessionRepo.GetQueryable().Returns(_ => sessionsStore.AsQueryable());
+        sessionRepo.AddAsync(Arg.Any<AiChatSession>()).Returns(ci =>
+        {
+            sessionsStore.Add(ci.Arg<AiChatSession>());
+            return Task.CompletedTask;
+        });
+
+        var msgRepo = Substitute.For<IAiChatMessageRepository>();
+        msgRepo.AddAsync(Arg.Any<AiChatMessage>()).Returns(ci =>
+        {
+            var m = ci.Arg<AiChatMessage>();
+            sessionsStore.First(s => s.Id == m.SessionId).Messages.Add(m);
+            return Task.CompletedTask;
+        });
+
+        var uow = Substitute.For<IUnitOfWork>();
+
+        var ctxA = Substitute.For<ITenantContext>();
+        ctxA.UserId.Returns(managerAId);
+        ctxA.TenantId.Returns(tenantId);
+        ctxA.IsSuperAdmin.Returns(false);
+
+        var ctxB = Substitute.For<ITenantContext>();
+        ctxB.UserId.Returns(managerBId);
+        ctxB.TenantId.Returns(tenantId);
+        ctxB.IsSuperAdmin.Returns(false);
+
+        var serviceA = new AiChatHistoryService(sessionRepo, msgRepo, ctxA, uow);
+        var serviceB = new AiChatHistoryService(sessionRepo, msgRepo, ctxB, uow);
+
+        var dummyReply = new CopilotChatResponseDto("q", "a", "Gemini Live", [], [], DateTimeOffset.UtcNow);
+        await serviceA.SaveTurnAsync(null, null, "Check Lagos stock", dummyReply);
+        await serviceA.SaveTurnAsync(null, null, "Track movement order #1", dummyReply);
+        await serviceB.SaveTurnAsync(null, null, "Manager B shift notes", dummyReply);
+
+        // Act: Manager A clicks "Clear All History"
+        var clearedCount = await serviceA.ArchiveAllSessionsAsync();
+
+        // Assert: Only Manager A's 2 chats are archived; Manager B's chat stays active
+        clearedCount.Should().Be(2);
+        (await serviceA.ListSessionsAsync()).Should().BeEmpty();
+        var bRemaining = await serviceB.ListSessionsAsync();
+        bRemaining.Should().HaveCount(1);
+        bRemaining[0].Title.Should().Contain("Manager B shift notes");
     }
 }
