@@ -17,6 +17,8 @@ public class RoleConfiguration : IEntityTypeConfiguration<Role>
                .HasColumnType("jsonb")
                .HasDefaultValueSql("'{}'::jsonb");
 
-        builder.HasIndex(r => r.Name).IsUnique();
+        builder.HasIndex(r => new { r.TenantId, r.Name })
+               .IsUnique()
+               .HasDatabaseName("IX_Roles_TenantId_Name");
     }
 }

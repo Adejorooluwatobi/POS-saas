@@ -24,9 +24,21 @@ public class CreateRoleCommandHandler : IRequestHandler<CreateRoleCommand, RoleD
 
     public async Task<RoleDto> Handle(CreateRoleCommand request, CancellationToken cancellationToken)
     {
+        if (!_tenantContext.TenantId.HasValue)
+            throw new UnauthorizedAccessException("Tenant context is required to create a role.");
+
+        var tenantId = _tenantContext.TenantId.Value;
+        var roleName = request.Dto.Name?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(roleName))
+            throw new InvalidOperationException("Role name is required.");
+
+        if (await _repository.ExistsByNameAsync(tenantId, roleName))
+            throw new InvalidOperationException($"A role named '{roleName}' already exists in your organization.");
+
         var entity = _mapper.Map<Entity>(request.Dto);
-        entity.TenantId = _tenantContext.TenantId!.Value;
-        
+        entity.TenantId = tenantId;
+        entity.Name = roleName;
+
         await _repository.AddAsync(entity);
         await _uow.SaveChangesAsync(cancellationToken);
         return _mapper.Map<RoleDto>(entity);

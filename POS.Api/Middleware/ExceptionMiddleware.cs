@@ -72,6 +72,10 @@ public class ExceptionMiddleware
         if (inner.Contains("IX_Customers_TenantId_LoyaltyCardNo") || inner.Contains("IX_Customers_LoyaltyCardNo"))
             return "A customer with this loyalty card number already exists.";
 
+        // Role constraints
+        if (inner.Contains("IX_Roles_TenantId_Name") || inner.Contains("IX_Roles_Name"))
+            return "A role with this name already exists in your organization. Please choose a different role name.";
+
         // Terminal constraints
         if (inner.Contains("IX_Terminals") || inner.Contains("TerminalCode"))
             return "A terminal with this code already exists.";
