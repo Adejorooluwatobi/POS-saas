@@ -86,11 +86,22 @@ public class CatalogInventoryAiTools : ICatalogInventoryAiTools
     [
         AIFunctionFactory.Create(CreateProductFromPromptAsync, "InteractiveCreateProduct", "Creates a new product (asking for Name and SellingPrice if missing) with ML.NET auto-categorization and optional initial stock."),
         AIFunctionFactory.Create(CreateCategoryFromPromptAsync, "InteractiveCreateCategory", "Creates a new product category by name."),
-        AIFunctionFactory.Create(GetInventoryLedgerAsync, "GetInventoryLedger", "Lists live inventory quantities and stock health across stores."),
+        AIFunctionFactory.Create(GetInventoryLedgerFromPromptAsync, "GetInventoryLedger", "Lists live inventory quantities and stock health across stores."),
         AIFunctionFactory.Create(UpdateInventoryFromPromptAsync, "InteractiveUpdateInventory", "Adds or sets stock inventory quantity for a product in a store."),
         AIFunctionFactory.Create(DraftPriceFromPromptAsync, "DraftBulkPriceUpdate", "Previews a percentage price change across a product category or keyword with ML.NET anomaly detection."),
-        AIFunctionFactory.Create(DraftSmartStockRequisitionAsync, "ForecastStockoutsAndDraftRequisition", "Runs ML.NET inventory stockout forecasting and drafts a restock requisition.")
+        AIFunctionFactory.Create(DraftStockRequisitionFromPromptAsync, "ForecastStockoutsAndDraftRequisition", "Runs ML.NET inventory stockout forecasting and drafts a restock requisition.")
     ];
+
+    [Description("Lists live inventory quantities and stock health across stores.")]
+    private Task<InventoryLedgerReportDto> GetInventoryLedgerFromPromptAsync(
+        [Description("Optional product name, SKU, or store search filter")] string? search = null,
+        CancellationToken cancellationToken = default)
+        => GetInventoryLedgerAsync(null, search, cancellationToken);
+
+    [Description("Runs ML.NET inventory stockout forecasting and drafts a restock requisition.")]
+    private Task<StockRequisitionDraftResultDto> DraftStockRequisitionFromPromptAsync(
+        CancellationToken cancellationToken = default)
+        => DraftSmartStockRequisitionAsync(null, cancellationToken);
 
     [Description("Creates a new product category.")]
     private Task<AiCreateCategoryResultDto> CreateCategoryFromPromptAsync(

@@ -4,12 +4,15 @@ using Microsoft.Extensions.DependencyInjection;
 using POS.AI.Agents;
 using POS.AI.Agents.Tools;
 using POS.AI.Configuration;
+using POS.AI.Documents;
 using POS.AI.History;
+using POS.AI.MachineLearning;
 using POS.AI.MachineLearning.AnomalyDetection;
 using POS.AI.MachineLearning.Categorization;
 using POS.AI.MachineLearning.Forecasting;
 using POS.AI.MachineLearning.Intent;
 using POS.AI.Providers;
+using POS.AI.Storage;
 
 namespace POS.AI;
 
@@ -68,8 +71,15 @@ public static class DependencyInjection
         services.AddScoped<IOperationsAndIntelligenceAiTools>(sp => sp.GetRequiredService<OperationsAndIntelligenceAiTools>());
         services.AddScoped<IPosAiToolModule>(sp => sp.GetRequiredService<OperationsAndIntelligenceAiTools>());
 
+        services.AddScoped<DeepSystemIntelligenceAiTools>();
+        services.AddScoped<IDeepSystemIntelligenceAiTools>(sp => sp.GetRequiredService<DeepSystemIntelligenceAiTools>());
+        services.AddScoped<IPosAiToolModule>(sp => sp.GetRequiredService<DeepSystemIntelligenceAiTools>());
+
         services.AddScoped<IPosCopilotOrchestrator, PosCopilotOrchestrator>();
         services.AddScoped<IAiChatHistoryService, AiChatHistoryService>();
+        services.AddScoped<IAiDocumentExtractorService, AiDocumentExtractorService>();
+        services.AddScoped<IAiFileStorageProvider, CloudinaryAiFileStorageProvider>();
+        services.AddHostedService<MlNetScheduledRetrainingService>();
 
         return services;
     }

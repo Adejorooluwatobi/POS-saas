@@ -1,10 +1,13 @@
 using System;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using POS.AI.Agents;
 using POS.AI.Agents.Tools;
+using POS.AI.Documents;
 using POS.AI.History;
 using POS.AI.MachineLearning.AnomalyDetection;
 using POS.AI.MachineLearning.Categorization;
@@ -12,6 +15,7 @@ using POS.AI.MachineLearning.Forecasting;
 using POS.AI.MachineLearning.Intent;
 using POS.AI.Models;
 using POS.AI.Providers;
+using POS.AI.Storage;
 
 namespace POS.Api.Controllers;
 
@@ -34,7 +38,10 @@ public class AiController : ControllerBase
     private readonly IPeopleAndOrgAiTools _peopleTools;
     private readonly IMarketingAndSupplyChainAiTools _marketingTools;
     private readonly IOperationsAndIntelligenceAiTools _opsTools;
+    private readonly IDeepSystemIntelligenceAiTools _deepTools;
     private readonly IAiChatHistoryService _chatHistoryService;
+    private readonly IAiDocumentExtractorService _documentExtractor;
+    private readonly IAiFileStorageProvider _fileStorageProvider;
 
     public AiController(
         IAiProviderManager providerManager,
@@ -51,7 +58,10 @@ public class AiController : ControllerBase
         IPeopleAndOrgAiTools peopleTools,
         IMarketingAndSupplyChainAiTools marketingTools,
         IOperationsAndIntelligenceAiTools opsTools,
-        IAiChatHistoryService chatHistoryService)
+        IDeepSystemIntelligenceAiTools deepTools,
+        IAiChatHistoryService chatHistoryService,
+        IAiDocumentExtractorService documentExtractor,
+        IAiFileStorageProvider fileStorageProvider)
     {
         _providerManager = providerManager;
         _categorizerService = categorizerService;
@@ -67,7 +77,10 @@ public class AiController : ControllerBase
         _peopleTools = peopleTools;
         _marketingTools = marketingTools;
         _opsTools = opsTools;
+        _deepTools = deepTools;
         _chatHistoryService = chatHistoryService;
+        _documentExtractor = documentExtractor;
+        _fileStorageProvider = fileStorageProvider;
     }
 
     // ── Phase 1: System & Multi-Provider Status ────────────────────────────
@@ -134,31 +147,234 @@ public class AiController : ControllerBase
         [FromBody] CopilotChatRequestDto request,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Prompt))
-            return BadRequest(new { message = "Prompt is required." });
+        var hasAnyAttachment = !string.IsNullOrWhiteSpace(request.AttachmentBase64) || !string.IsNullOrWhiteSpace(request.ImageBase64);
+        if (string.IsNullOrWhiteSpace(request.Prompt) && !hasAnyAttachment)
+            return BadRequest(new { message = "Prompt or file attachment is required." });
 
-        var response = await _copilotOrchestrator.ProcessPromptAsync(request, cancellationToken);
+        var (orchestratorRequest, cleanUserPrompt, savedAttachment) = await PrepareAttachmentContextAsync(request, null, cancellationToken);
+        var response = await _copilotOrchestrator.ProcessPromptAsync(orchestratorRequest, cancellationToken);
 
         try
         {
-            var savedSessionId = await _chatHistoryService.SaveTurnAsync(
+            var (savedSessionId, userMsgId, assistantMsgId) = await _chatHistoryService.SaveTurnWithMessageIdsAsync(
                 request.SessionId,
                 request.StoreId,
-                request.Prompt,
+                cleanUserPrompt,
                 response,
                 cancellationToken);
 
-            if (savedSessionId.HasValue)
+            if (savedAttachment != null && savedSessionId.HasValue && userMsgId.HasValue)
             {
-                response = response with { SessionId = savedSessionId };
+                await _fileStorageProvider.LinkAttachmentToMessageAsync(savedAttachment.Id, savedSessionId.Value, userMsgId.Value, cancellationToken);
             }
+
+            response = response with
+            {
+                SessionId = savedSessionId ?? response.SessionId,
+                AssistantMessageId = assistantMsgId,
+                UserAttachment = savedAttachment
+            };
         }
         catch
         {
-            // Never block AI chat response if history persistence hits a transient issue
+            if (savedAttachment != null)
+            {
+                response = response with { UserAttachment = savedAttachment };
+            }
         }
 
         return Ok(response);
+    }
+
+    /// <summary>
+    /// Live Server-Sent Events (SSE) endpoint that streams real-time tool progress steps,
+    /// progressive reply text chunks, and the final structured ActionCards & SessionId.
+    /// </summary>
+    [HttpPost("copilot/chat-stream")]
+    public async Task CopilotChatStream(
+        [FromBody] CopilotChatRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "text/event-stream; charset=utf-8";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers.Connection = "keep-alive";
+        Response.Headers["X-Accel-Buffering"] = "no";
+
+        var jsonOpts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+        async Task WriteSseEventAsync(string eventName, object data)
+        {
+            var payload = JsonSerializer.Serialize(data, jsonOpts);
+            await Response.WriteAsync($"event: {eventName}\ndata: {payload}\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+        }
+
+        var hasAnyAttachment = !string.IsNullOrWhiteSpace(request.AttachmentBase64) || !string.IsNullOrWhiteSpace(request.ImageBase64);
+        if (string.IsNullOrWhiteSpace(request.Prompt) && !hasAnyAttachment)
+        {
+            await WriteSseEventAsync("error", new { message = "Prompt or file attachment is required." });
+            return;
+        }
+
+        try
+        {
+            var (orchestratorRequest, cleanUserPrompt, savedAttachment) = await PrepareAttachmentContextAsync(
+                request,
+                async step => await WriteSseEventAsync("step", new { label = step }),
+                cancellationToken);
+
+            var response = await _copilotOrchestrator.ProcessPromptAsync(
+                orchestratorRequest,
+                async stepText => await WriteSseEventAsync("step", new { label = stepText }),
+                cancellationToken);
+
+            try
+            {
+                var (savedSessionId, userMsgId, assistantMsgId) = await _chatHistoryService.SaveTurnWithMessageIdsAsync(
+                    request.SessionId,
+                    request.StoreId,
+                    cleanUserPrompt,
+                    response,
+                    cancellationToken);
+
+                if (savedAttachment != null && savedSessionId.HasValue && userMsgId.HasValue)
+                {
+                    await _fileStorageProvider.LinkAttachmentToMessageAsync(savedAttachment.Id, savedSessionId.Value, userMsgId.Value, cancellationToken);
+                }
+
+                response = response with
+                {
+                    SessionId = savedSessionId ?? response.SessionId,
+                    AssistantMessageId = assistantMsgId,
+                    UserAttachment = savedAttachment
+                };
+            }
+            catch
+            {
+                if (savedAttachment != null)
+                {
+                    response = response with { UserAttachment = savedAttachment };
+                }
+            }
+
+            // Stream reply smoothly in word-group chunks for instant visual responsiveness
+            var replyText = response.Reply ?? string.Empty;
+            if (replyText.Length > 0)
+            {
+                const int chunkSize = 24;
+                for (var i = 0; i < replyText.Length; i += chunkSize)
+                {
+                    var len = Math.Min(chunkSize, replyText.Length - i);
+                    await WriteSseEventAsync("chunk", new { text = replyText.Substring(i, len) });
+                    await Task.Delay(12, cancellationToken);
+                }
+            }
+
+            await WriteSseEventAsync("done", response);
+        }
+        catch (OperationCanceledException)
+        {
+            // Client disconnected cleanly
+        }
+        catch (Exception ex)
+        {
+            await WriteSseEventAsync("error", new { message = ex.Message });
+        }
+    }
+
+    private async Task<(CopilotChatRequestDto OrchestratorRequest, string CleanUserPrompt, AiAttachmentSummaryDto? Attachment)> PrepareAttachmentContextAsync(
+        CopilotChatRequestDto request,
+        Func<string, Task>? onStep,
+        CancellationToken cancellationToken)
+    {
+        var rawBase64 = !string.IsNullOrWhiteSpace(request.AttachmentBase64) ? request.AttachmentBase64 : request.ImageBase64;
+        var rawMime = !string.IsNullOrWhiteSpace(request.AttachmentMimeType) ? request.AttachmentMimeType : (request.ImageMimeType ?? "image/jpeg");
+        var rawFileName = !string.IsNullOrWhiteSpace(request.AttachmentFileName)
+            ? request.AttachmentFileName
+            : (rawMime.Contains("pdf") ? "document.pdf" : (rawMime.Contains("csv") ? "sheet.csv" : (rawMime.Contains("png") ? "photo.png" : "photo.jpg")));
+
+        var cleanUserPrompt = string.IsNullOrWhiteSpace(request.Prompt)
+            ? $"Analyze uploaded file '{rawFileName}' and extract products, quantities, costs, batch numbers, expiry dates, or key insights."
+            : request.Prompt.Trim();
+
+        if (string.IsNullOrWhiteSpace(rawBase64))
+        {
+            return (request with { Prompt = cleanUserPrompt }, cleanUserPrompt, null);
+        }
+
+        byte[] fileBytes;
+        try
+        {
+            var cleanB64 = rawBase64.Contains(',') ? rawBase64[(rawBase64.IndexOf(',') + 1)..] : rawBase64;
+            fileBytes = Convert.FromBase64String(cleanB64.Trim());
+        }
+        catch
+        {
+            return (request with { Prompt = cleanUserPrompt }, cleanUserPrompt, null);
+        }
+
+        if (fileBytes.Length == 0 || fileBytes.Length > 5 * 1024 * 1024)
+        {
+            return (request with { Prompt = cleanUserPrompt }, cleanUserPrompt, null);
+        }
+
+        if (onStep != null)
+        {
+            var storageLabel = _fileStorageProvider.IsCloudinaryConfigured() ? "Cloudinary" : "account storage";
+            await onStep($"📎 Parsing '{rawFileName}' & saving securely to {storageLabel}...");
+        }
+
+        var extracted = _documentExtractor.Extract(rawFileName, rawMime, fileBytes);
+        AiAttachmentSummaryDto? savedAttachment = null;
+        try
+        {
+            savedAttachment = await _fileStorageProvider.SaveAttachmentAsync(
+                extracted.FileName,
+                extracted.ContentType,
+                fileBytes,
+                extracted.PreviewSnippet,
+                request.SessionId,
+                null,
+                cancellationToken);
+        }
+        catch { }
+
+        // If text was extracted (.csv, .docx, .txt, digital .pdf), embed structured content for Gemini, Groq & Offline!
+        var augmentedPrompt = cleanUserPrompt;
+        if (!string.IsNullOrWhiteSpace(extracted.ExtractedText))
+        {
+            augmentedPrompt =
+                $"{cleanUserPrompt}\n\n" +
+                $"[ATTACHED {extracted.Kind.ToUpperInvariant()} FILE: {extracted.FileName}" +
+                (extracted.RowOrPageCount.HasValue ? $" ({extracted.RowOrPageCount} rows/pages)" : "") +
+                $"]\n{extracted.ExtractedText}\n[/ATTACHED FILE]\n" +
+                "If this file contains supplier invoice lines, products, stock counts, or price lists, call MatchExtractedInvoiceItems with the extracted JSON array so the user gets a one-click confirmation card.";
+        }
+
+        var passVisionBytes = extracted.IsImage || extracted.RequiresMultimodalVision;
+        var nextReq = request with
+        {
+            Prompt = augmentedPrompt,
+            ImageBase64 = passVisionBytes ? rawBase64 : null,
+            ImageMimeType = passVisionBytes ? extracted.ContentType : null
+        };
+
+        return (nextReq, cleanUserPrompt, savedAttachment);
+    }
+
+    // ── Secure Private Attachment Download (Cloudinary Proxy / Fallback) ──
+
+    [HttpGet("attachments/{attachmentId:guid}")]
+    public async Task<IActionResult> DownloadAiAttachment(
+        Guid attachmentId,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _fileStorageProvider.DownloadAttachmentAsync(attachmentId, cancellationToken);
+        if (result == null)
+            return NotFound(new { message = "Attachment not found or access denied." });
+
+        return File(result.Value.Bytes, result.Value.ContentType, result.Value.FileName);
     }
 
     // ── Account-Synced PostgreSQL AI Chat History Endpoints ───────────────
@@ -204,6 +420,16 @@ public class AiController : ControllerBase
     {
         var archivedCount = await _chatHistoryService.ArchiveAllSessionsAsync(cancellationToken);
         return Ok(new { archivedCount });
+    }
+
+    [HttpPost("history/messages/{messageId:guid}/feedback")]
+    public async Task<IActionResult> SubmitMessageFeedback(
+        Guid messageId,
+        [FromBody] AiMessageFeedbackRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var ok = await _chatHistoryService.SetMessageFeedbackAsync(messageId, request, cancellationToken);
+        return ok ? Ok(new { saved = true, rating = request.Rating }) : NotFound();
     }
 
     // 1. Gift Cards Batch (1-5,000 cards), Print Sheets, Empty Balance Audit & Block/Replace
@@ -500,4 +726,71 @@ public class AiController : ControllerBase
         [FromBody] AiTerminalActionRequestDto request,
         CancellationToken cancellationToken = default)
         => Ok(await _opsTools.ManageTerminalActionAsync(request, cancellationToken));
+
+    // ── Deep Full-System 360° Read-Only Intelligence Endpoints ────────────
+
+    [HttpGet("intelligence/product")]
+    public async Task<IActionResult> InspectProductDeep(
+        [FromQuery] string query,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectProductDeepDetailsAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/customer")]
+    public async Task<IActionResult> InspectCustomerDeep(
+        [FromQuery] string query,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectCustomerDeepProfileAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/categories")]
+    public async Task<IActionResult> InspectCategoriesDeep(
+        [FromQuery] string? query = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectCategoriesDeepAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/staff-leaderboard")]
+    public async Task<IActionResult> GetStaffLeaderboard(
+        [FromQuery] int lookbackDays = 30,
+        [FromQuery] string? filter = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.GetStaffPerformanceLeaderboardAsync(lookbackDays, filter, cancellationToken));
+
+    [HttpGet("intelligence/terminal-leaderboard")]
+    public async Task<IActionResult> GetTerminalLeaderboard(
+        [FromQuery] int lookbackDays = 30,
+        [FromQuery] string? store = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.GetTerminalPerformanceLeaderboardAsync(lookbackDays, store, cancellationToken));
+
+    [HttpGet("intelligence/till-sessions")]
+    public async Task<IActionResult> InspectTillSessionsDeep(
+        [FromQuery] string? filter = null,
+        [FromQuery] int limit = 20,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectTillSessionsDeepAsync(filter, limit, cancellationToken));
+
+    [HttpGet("intelligence/purchase-forensics")]
+    public async Task<IActionResult> InspectPurchaseForensics(
+        [FromQuery] string? query = null,
+        [FromQuery] int limit = 20,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectPurchaseAndCardForensicsAsync(query, limit, cancellationToken));
+
+    [HttpGet("intelligence/audit-logs")]
+    public async Task<IActionResult> InspectAuditLogsDeep(
+        [FromQuery] string? query = null,
+        [FromQuery] int limit = 25,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectAuditLogsDeepAsync(query, limit, cancellationToken));
+
+    [HttpGet("intelligence/expiring-deliveries")]
+    public async Task<IActionResult> InspectExpiringAndDeliveries(
+        [FromQuery] string? query = null,
+        [FromQuery] int expiringWithinDays = 60,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectExpiringBatchesAndDeliveriesAsync(query, expiringWithinDays, cancellationToken));
+
+    [HttpGet("intelligence/daily-briefing")]
+    public async Task<IActionResult> GetProactiveDailyBriefing(
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.GetProactiveDailyBriefingAsync(cancellationToken));
 }

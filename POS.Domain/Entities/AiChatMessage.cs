@@ -11,6 +11,8 @@ public class AiChatMessage : BaseEntity
     public string? ProviderUsed { get; set; }
     public string? ExecutedToolsJson { get; set; }
     public string? ActionCardsJson { get; set; }
+    public short? FeedbackRating { get; set; } // 1 = Thumbs Up, -1 = Thumbs Down
+    public string? FeedbackNote { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public AiChatSession Session { get; set; } = null!;

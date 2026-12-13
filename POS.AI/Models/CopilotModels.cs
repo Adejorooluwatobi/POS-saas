@@ -23,7 +23,22 @@ public record CopilotChatRequestDto(
     string? CurrentPage = null,
     List<CopilotHistoryMessageDto>? History = null,
     string? PreferredProvider = null, // "Auto" | "Gemini" | "Groq" | "Offline"
-    Guid? SessionId = null
+    Guid? SessionId = null,
+    string? ImageBase64 = null,
+    string? ImageMimeType = null,
+    string? AttachmentBase64 = null,
+    string? AttachmentFileName = null,
+    string? AttachmentMimeType = null
+);
+
+public record AiAttachmentSummaryDto(
+    Guid Id,
+    string FileName,
+    string ContentType,
+    long FileSizeBytes,
+    string StorageProvider,
+    string DownloadUrl,
+    string? PreviewUrl = null
 );
 
 public record CopilotActionCardDto(
@@ -47,7 +62,9 @@ public record CopilotChatResponseDto(
     bool IsQuotaWarning = false,
     string? QuotaAlertBanner = null,
     bool AllCloudQuotasExhausted = false,
-    Guid? SessionId = null
+    Guid? SessionId = null,
+    Guid? AssistantMessageId = null,
+    AiAttachmentSummaryDto? UserAttachment = null
 );
 
 // Account-Synced PostgreSQL Chat History DTOs
@@ -67,7 +84,10 @@ public record AiChatMessageDto(
     string? Provider,
     List<string> Tools,
     List<object> ActionCards,
-    DateTimeOffset CreatedAt
+    DateTimeOffset CreatedAt,
+    short? FeedbackRating = null,
+    string? FeedbackNote = null,
+    AiAttachmentSummaryDto? Attachment = null
 );
 
 public record AiChatSessionDetailDto(
@@ -85,6 +105,11 @@ public record AppendAiChatMessageRequestDto(
     string? Provider = null,
     List<string>? Tools = null,
     List<object>? ActionCards = null
+);
+
+public record AiMessageFeedbackRequestDto(
+    short Rating, // 1 = Thumbs Up, -1 = Thumbs Down, 0 = Clear
+    string? Note = null
 );
 
 // ── 1. Gift Card Batch, Print & Security DTOs ─────────────────────────────

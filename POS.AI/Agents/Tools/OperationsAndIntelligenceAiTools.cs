@@ -81,7 +81,7 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         AIFunctionFactory.Create(ManageTerminalToolAsync, "ManageTerminalAction", "Prepares confirmation to generate a ReconnectPin or Disconnect a POS terminal."),
         AIFunctionFactory.Create(SearchTransactionsReadOnlyAsync, "SearchTransactionsReadOnly", "READ-ONLY: Searches recent sales transactions and receipts by receipt number, cashier, store, or customer."),
         AIFunctionFactory.Create(ListTillSessionsReadOnlyAsync, "ListTillSessionsReadOnly", "READ-ONLY: Lists open and closed cashier till sessions, opening floats, and variances."),
-        AIFunctionFactory.Create(GetExecutiveAnalyticsAsync, "GetExecutiveAnalytics", "Gets top-selling products, busiest hours, and profit margin analytics reports."),
+        AIFunctionFactory.Create(GetExecutiveAnalyticsFromPromptAsync, "GetExecutiveAnalytics", "Gets top-selling products, busiest hours, and profit margin analytics reports."),
         AIFunctionFactory.Create(SearchAuditLogsReadOnlyAsync, "SearchAuditLogsReadOnly", "READ-ONLY: Searches audit logs by entity type (Product, GiftCard, Staff, etc.), action, or actor.")
     ];
 
@@ -93,6 +93,13 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         [Description("Optional store branch name")] string? storeName = null,
         CancellationToken cancellationToken = default)
         => InteractiveCreateTerminalAsync(new AiCreateTerminalRequestDto(label, storeName, CommitNow: false), cancellationToken);
+
+    [Description("Gets top-selling products, busiest hours, and profit margin analytics reports.")]
+    private Task<AiExecutiveAnalyticsReportDto> GetExecutiveAnalyticsFromPromptAsync(
+        [Description("Report type: All, TopProducts, BusiestHours, or ProfitMargin")] string reportType = "All",
+        [Description("Lookback days (default 30)")] int lookbackDays = 30,
+        CancellationToken cancellationToken = default)
+        => GetExecutiveAnalyticsAsync(reportType, lookbackDays, null, cancellationToken);
 
     [Description("Prepares confirmation to generate a ReconnectPin or Disconnect a POS terminal.")]
     private Task<AiTerminalActionResultDto> ManageTerminalToolAsync(
@@ -253,6 +260,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         int limit = 20,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Till Session cash drawer & variance reports are restricted to Supervisors, Store Managers, and Admins.");
         var take = Math.Clamp(limit <= 0 ? 20 : limit, 1, 50);
         var list = await SafeToListAsync(
             _tillSessionRepository.GetQueryable()
@@ -280,6 +289,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         Guid? storeId = null,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Executive profit margin & revenue analytics are restricted to Supervisors, Store Managers, and Admins.");
         var days = Math.Clamp(lookbackDays <= 0 ? 30 : lookbackDays, 1, 365);
         var end = DateTimeOffset.UtcNow;
         var start = end.AddDays(-days);
@@ -326,6 +337,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         int limit = 25,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Security Audit Trail inspection is restricted to Supervisors, Store Managers, and Admins.");
         var take = Math.Clamp(limit <= 0 ? 25 : limit, 1, 50);
         var query = _auditLogRepository.GetQueryable().Include(a => a.User).AsQueryable();
 

@@ -42,6 +42,16 @@ public class AiSettings
     /// </summary>
     public int QuotaCooldownMinutes { get; set; } = 10;
 
+    /// <summary>
+    /// Automatically retrain the 3 custom ML.NET models on a background schedule as POS data grows.
+    /// </summary>
+    public bool EnableScheduledMlRetraining { get; set; } = true;
+
+    /// <summary>
+    /// Hours between scheduled ML.NET background retraining runs (default 24h).
+    /// </summary>
+    public int ScheduledMlRetrainIntervalHours { get; set; } = 24;
+
     public ProviderEndpointConfig Gemini { get; set; } = new()
     {
         Endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -86,6 +96,16 @@ public class AiSettings
         IsFreeTierAvailable = true,
         ZeroLocalRam = false
     };
+
+    public CloudinaryStorageConfig Cloudinary { get; set; } = new();
+}
+
+public class CloudinaryStorageConfig
+{
+    public string? CloudName { get; set; }
+    public string? ApiKey { get; set; }
+    public string? ApiSecret { get; set; }
+    public string BaseFolder { get; set; } = "retailos-ai";
 }
 
 public class ProviderEndpointConfig
