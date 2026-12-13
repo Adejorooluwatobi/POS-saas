@@ -34,6 +34,7 @@ public class AiController : ControllerBase
     private readonly IPeopleAndOrgAiTools _peopleTools;
     private readonly IMarketingAndSupplyChainAiTools _marketingTools;
     private readonly IOperationsAndIntelligenceAiTools _opsTools;
+    private readonly IDeepSystemIntelligenceAiTools _deepTools;
     private readonly IAiChatHistoryService _chatHistoryService;
 
     public AiController(
@@ -51,6 +52,7 @@ public class AiController : ControllerBase
         IPeopleAndOrgAiTools peopleTools,
         IMarketingAndSupplyChainAiTools marketingTools,
         IOperationsAndIntelligenceAiTools opsTools,
+        IDeepSystemIntelligenceAiTools deepTools,
         IAiChatHistoryService chatHistoryService)
     {
         _providerManager = providerManager;
@@ -67,6 +69,7 @@ public class AiController : ControllerBase
         _peopleTools = peopleTools;
         _marketingTools = marketingTools;
         _opsTools = opsTools;
+        _deepTools = deepTools;
         _chatHistoryService = chatHistoryService;
     }
 
@@ -500,4 +503,66 @@ public class AiController : ControllerBase
         [FromBody] AiTerminalActionRequestDto request,
         CancellationToken cancellationToken = default)
         => Ok(await _opsTools.ManageTerminalActionAsync(request, cancellationToken));
+
+    // ── Deep Full-System 360° Read-Only Intelligence Endpoints ────────────
+
+    [HttpGet("intelligence/product")]
+    public async Task<IActionResult> InspectProductDeep(
+        [FromQuery] string query,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectProductDeepDetailsAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/customer")]
+    public async Task<IActionResult> InspectCustomerDeep(
+        [FromQuery] string query,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectCustomerDeepProfileAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/categories")]
+    public async Task<IActionResult> InspectCategoriesDeep(
+        [FromQuery] string? query = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectCategoriesDeepAsync(query, cancellationToken));
+
+    [HttpGet("intelligence/staff-leaderboard")]
+    public async Task<IActionResult> GetStaffLeaderboard(
+        [FromQuery] int lookbackDays = 30,
+        [FromQuery] string? filter = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.GetStaffPerformanceLeaderboardAsync(lookbackDays, filter, cancellationToken));
+
+    [HttpGet("intelligence/terminal-leaderboard")]
+    public async Task<IActionResult> GetTerminalLeaderboard(
+        [FromQuery] int lookbackDays = 30,
+        [FromQuery] string? store = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.GetTerminalPerformanceLeaderboardAsync(lookbackDays, store, cancellationToken));
+
+    [HttpGet("intelligence/till-sessions")]
+    public async Task<IActionResult> InspectTillSessionsDeep(
+        [FromQuery] string? filter = null,
+        [FromQuery] int limit = 20,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectTillSessionsDeepAsync(filter, limit, cancellationToken));
+
+    [HttpGet("intelligence/purchase-forensics")]
+    public async Task<IActionResult> InspectPurchaseForensics(
+        [FromQuery] string? query = null,
+        [FromQuery] int limit = 20,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectPurchaseAndCardForensicsAsync(query, limit, cancellationToken));
+
+    [HttpGet("intelligence/audit-logs")]
+    public async Task<IActionResult> InspectAuditLogsDeep(
+        [FromQuery] string? query = null,
+        [FromQuery] int limit = 25,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectAuditLogsDeepAsync(query, limit, cancellationToken));
+
+    [HttpGet("intelligence/expiring-deliveries")]
+    public async Task<IActionResult> InspectExpiringAndDeliveries(
+        [FromQuery] string? query = null,
+        [FromQuery] int expiringWithinDays = 60,
+        CancellationToken cancellationToken = default)
+        => Ok(await _deepTools.InspectExpiringBatchesAndDeliveriesAsync(query, expiringWithinDays, cancellationToken));
 }

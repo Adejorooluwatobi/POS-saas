@@ -545,12 +545,102 @@ public class MultiProviderChatClient : IChatClient, IAiProviderManager
                 {
                     name = tool.Name,
                     description = tool.Description ?? string.Empty,
-                    parameters = tool.JsonSchema
+                    parameters = SanitizeJsonSchemaForCloudProviders(tool.JsonSchema)
                 }
             });
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Normalizes .NET AIFunction JSON Schemas so Google Gemini, Groq, and OpenAI all accept them cleanly:
+    /// converts nullable union types like ["string", "null"] -> "string" and strips unsupported format/default metadata.
+    /// </summary>
+    private static Dictionary<string, object?> SanitizeJsonSchemaForCloudProviders(JsonElement schema)
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["type"] = "object",
+            ["properties"] = new Dictionary<string, object?>()
+        };
+
+        if (schema.ValueKind != JsonValueKind.Object)
+            return result;
+
+        if (schema.TryGetProperty("properties", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object)
+        {
+            var props = new Dictionary<string, object?>();
+            foreach (var prop in propsEl.EnumerateObject())
+            {
+                props[prop.Name] = SanitizePropertySchema(prop.Value);
+            }
+            result["properties"] = props;
+        }
+
+        if (schema.TryGetProperty("required", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
+        {
+            var reqList = reqEl.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!)
+                .ToList();
+            if (reqList.Count > 0)
+            {
+                result["required"] = reqList;
+            }
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, object?> SanitizePropertySchema(JsonElement el)
+    {
+        var propObj = new Dictionary<string, object?>();
+        if (el.ValueKind != JsonValueKind.Object)
+        {
+            propObj["type"] = "string";
+            return propObj;
+        }
+
+        string resolvedType = "string";
+        if (el.TryGetProperty("type", out var typeEl))
+        {
+            if (typeEl.ValueKind == JsonValueKind.String)
+            {
+                resolvedType = typeEl.GetString() ?? "string";
+            }
+            else if (typeEl.ValueKind == JsonValueKind.Array)
+            {
+                resolvedType = typeEl.EnumerateArray()
+                    .Where(t => t.ValueKind == JsonValueKind.String)
+                    .Select(t => t.GetString()!)
+                    .FirstOrDefault(t => !t.Equals("null", StringComparison.OrdinalIgnoreCase)) ?? "string";
+            }
+        }
+
+        propObj["type"] = resolvedType;
+
+        if (el.TryGetProperty("description", out var descEl) && descEl.ValueKind == JsonValueKind.String)
+        {
+            var desc = descEl.GetString();
+            if (!string.IsNullOrWhiteSpace(desc))
+                propObj["description"] = desc;
+        }
+
+        if (el.TryGetProperty("enum", out var enumEl) && enumEl.ValueKind == JsonValueKind.Array)
+        {
+            var vals = enumEl.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToList();
+            if (vals.Count > 0) propObj["enum"] = vals;
+        }
+
+        if (resolvedType == "array")
+        {
+            propObj["items"] = el.TryGetProperty("items", out var itemsEl)
+                ? SanitizePropertySchema(itemsEl)
+                : new Dictionary<string, object?> { ["type"] = "string" };
+        }
+
+        return propObj;
     }
 
     private static ChatMessage ParseAssistantResponseMessage(string rawJson)

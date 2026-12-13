@@ -81,7 +81,7 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         AIFunctionFactory.Create(ManageTerminalToolAsync, "ManageTerminalAction", "Prepares confirmation to generate a ReconnectPin or Disconnect a POS terminal."),
         AIFunctionFactory.Create(SearchTransactionsReadOnlyAsync, "SearchTransactionsReadOnly", "READ-ONLY: Searches recent sales transactions and receipts by receipt number, cashier, store, or customer."),
         AIFunctionFactory.Create(ListTillSessionsReadOnlyAsync, "ListTillSessionsReadOnly", "READ-ONLY: Lists open and closed cashier till sessions, opening floats, and variances."),
-        AIFunctionFactory.Create(GetExecutiveAnalyticsAsync, "GetExecutiveAnalytics", "Gets top-selling products, busiest hours, and profit margin analytics reports."),
+        AIFunctionFactory.Create(GetExecutiveAnalyticsFromPromptAsync, "GetExecutiveAnalytics", "Gets top-selling products, busiest hours, and profit margin analytics reports."),
         AIFunctionFactory.Create(SearchAuditLogsReadOnlyAsync, "SearchAuditLogsReadOnly", "READ-ONLY: Searches audit logs by entity type (Product, GiftCard, Staff, etc.), action, or actor.")
     ];
 
@@ -93,6 +93,13 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         [Description("Optional store branch name")] string? storeName = null,
         CancellationToken cancellationToken = default)
         => InteractiveCreateTerminalAsync(new AiCreateTerminalRequestDto(label, storeName, CommitNow: false), cancellationToken);
+
+    [Description("Gets top-selling products, busiest hours, and profit margin analytics reports.")]
+    private Task<AiExecutiveAnalyticsReportDto> GetExecutiveAnalyticsFromPromptAsync(
+        [Description("Report type: All, TopProducts, BusiestHours, or ProfitMargin")] string reportType = "All",
+        [Description("Lookback days (default 30)")] int lookbackDays = 30,
+        CancellationToken cancellationToken = default)
+        => GetExecutiveAnalyticsAsync(reportType, lookbackDays, null, cancellationToken);
 
     [Description("Prepares confirmation to generate a ReconnectPin or Disconnect a POS terminal.")]
     private Task<AiTerminalActionResultDto> ManageTerminalToolAsync(

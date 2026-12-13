@@ -68,6 +68,10 @@ public static class DependencyInjection
         services.AddScoped<IOperationsAndIntelligenceAiTools>(sp => sp.GetRequiredService<OperationsAndIntelligenceAiTools>());
         services.AddScoped<IPosAiToolModule>(sp => sp.GetRequiredService<OperationsAndIntelligenceAiTools>());
 
+        services.AddScoped<DeepSystemIntelligenceAiTools>();
+        services.AddScoped<IDeepSystemIntelligenceAiTools>(sp => sp.GetRequiredService<DeepSystemIntelligenceAiTools>());
+        services.AddScoped<IPosAiToolModule>(sp => sp.GetRequiredService<DeepSystemIntelligenceAiTools>());
+
         services.AddScoped<IPosCopilotOrchestrator, PosCopilotOrchestrator>();
         services.AddScoped<IAiChatHistoryService, AiChatHistoryService>();
 
