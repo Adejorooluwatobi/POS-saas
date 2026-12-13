@@ -27,6 +27,8 @@ public interface IDeepSystemIntelligenceAiTools : IPosAiToolModule
     Task<AiPurchaseForensicsReportDto> InspectPurchaseAndCardForensicsAsync(string? searchQuery = null, int limit = 20, CancellationToken cancellationToken = default);
     Task<AiAuditLogDeepReportDto> InspectAuditLogsDeepAsync(string? searchQuery = null, int limit = 25, CancellationToken cancellationToken = default);
     Task<AiExpiringAndDeliveryReportDto> InspectExpiringBatchesAndDeliveriesAsync(string? storeOrProductQuery = null, int expiringWithinDays = 60, CancellationToken cancellationToken = default);
+    Task<AiDailyBriefingReportDto> GetProactiveDailyBriefingAsync(CancellationToken cancellationToken = default);
+    Task<AiInvoiceScanDraftResultDto> MatchExtractedInvoiceItemsAsync(string? supplierName, string? documentReference, string itemsJsonOrText, CancellationToken cancellationToken = default);
 }
 
 public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
@@ -103,7 +105,9 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         new(ModuleKey, ModuleName, "InspectTillSessionsDeep", "Read-only shift & cash drawer inspection showing opening float, sales total, expected vs closing cash, and cash variances.", "Till Sessions (Read-Only)", false),
         new(ModuleKey, ModuleName, "InspectPurchaseAndCardForensics", "Forensic inspection of sales transactions & gift card redemptions: which staff processed it, which terminal, which card/payment was used, and whether the buyer/cardholder was a Registered Customer or Anonymous/Walk-in.", "Forensics & Sales", false),
         new(ModuleKey, ModuleName, "InspectAuditLogsDeep", "Deep 'who did this' security audit trail with staff actor, store, terminal, IP address, and decoded field-level changes.", "Audit Logs (Read-Only)", false),
-        new(ModuleKey, ModuleName, "InspectExpiringBatchesAndDeliveries", "Lists expired & soon-to-expire inventory batches across stores alongside recent stock deliveries and origin routes.", "Inventory & Expiry", false)
+        new(ModuleKey, ModuleName, "InspectExpiringBatchesAndDeliveries", "Lists expired & soon-to-expire inventory batches across stores alongside recent stock deliveries and origin routes.", "Inventory & Expiry", false),
+        new(ModuleKey, ModuleName, "GetProactiveDailyBriefing", "Generates a live morning briefing of expiring batches (<14d), low-stock risks, pending deliveries, cash drawer variances, and void spikes.", "Proactive Intelligence", false),
+        new(ModuleKey, ModuleName, "MatchExtractedInvoiceItems", "Matches items extracted from an uploaded supplier invoice, waybill, or shelf tag photo against live PostgreSQL SKUs to prepare stock-receive drafts.", "Vision & Supply Chain", true)
     ];
 
     public IReadOnlyList<AIFunction> GetAiFunctions() =>
@@ -116,8 +120,35 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         AIFunctionFactory.Create(InspectTillSessionsDeepToolAsync, "InspectTillSessionsDeep", "READ-ONLY: Inspects open/closed till sessions, opening float, shift sales, expected vs counted cash, and cash drawer variances."),
         AIFunctionFactory.Create(InspectPurchaseAndCardForensicsToolAsync, "InspectPurchaseAndCardForensics", "READ-ONLY: Answers which staff/cashier and which payment/gift card purchased an item or made a sale, and whether the buyer or gift card is a Registered Customer or Anonymous/Walk-in."),
         AIFunctionFactory.Create(InspectAuditLogsDeepToolAsync, "InspectAuditLogsDeep", "READ-ONLY: Answers 'who did this' by searching security audit logs with actor name, store, terminal, action, and decoded old/new changes."),
-        AIFunctionFactory.Create(InspectExpiringBatchesAndDeliveriesToolAsync, "InspectExpiringBatchesAndDeliveries", "Checks expired and expiring-soon inventory batches and recent stock deliveries (where goods were delivered from).")
+        AIFunctionFactory.Create(InspectExpiringBatchesAndDeliveriesToolAsync, "InspectExpiringBatchesAndDeliveries", "Checks expired and expiring-soon inventory batches and recent stock deliveries (where goods were delivered from)."),
+        AIFunctionFactory.Create(GetProactiveDailyBriefingToolAsync, "GetProactiveDailyBriefing", "Generates a live daily briefing of expiring stock, low-stock risks, pending deliveries, cash variances, and void spikes."),
+        AIFunctionFactory.Create(MatchExtractedInvoiceItemsToolAsync, "MatchExtractedInvoiceItems", "When the user uploads a supplier invoice, delivery waybill, or shelf tag photo, pass the extracted line items here to match against live PostgreSQL SKUs and prepare a stock-receive draft card.")
     ];
+
+    private bool IsCashierOnly()
+        => string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase);
+
+    private void EnsureManagerOrAbove(string featureName)
+    {
+        if (IsCashierOnly())
+        {
+            throw new UnauthorizedAccessException(
+                $"Access restricted: {featureName} is available to Supervisors, Store Managers, and Admins only. " +
+                "As a Cashier, you can look up product prices, barcodes, stock levels, categories, customer points, and gift card balances.");
+        }
+    }
+
+    [Description("Generates a live morning briefing of expiring stock, low-stock risks, pending deliveries, cash variances, and void alerts.")]
+    private Task<AiDailyBriefingReportDto> GetProactiveDailyBriefingToolAsync(CancellationToken cancellationToken = default)
+        => GetProactiveDailyBriefingAsync(cancellationToken);
+
+    [Description("Matches product lines extracted from an uploaded supplier invoice, waybill, or shelf-tag image against live PostgreSQL SKUs.")]
+    private Task<AiInvoiceScanDraftResultDto> MatchExtractedInvoiceItemsToolAsync(
+        [Description("Supplier or vendor name printed on the document, if visible")] string? supplierName = null,
+        [Description("Invoice or waybill reference number, if visible")] string? documentReference = null,
+        [Description("JSON array or newline list of items extracted from the photo, e.g. [{\"name\":\"Fanta 50cl\",\"quantity\":50,\"unitCost\":400,\"batchNumber\":\"BCH-01\",\"expiryDate\":\"2027-06-01\"}]")] string itemsJsonOrText = "",
+        CancellationToken cancellationToken = default)
+        => MatchExtractedInvoiceItemsAsync(supplierName, documentReference, itemsJsonOrText, cancellationToken);
 
     // ── Clean string/int LLM Tool Wrappers (No Guid? schemas!) ────────────
 
@@ -216,6 +247,22 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
                 .ThenByDescending(p => p.IsActive)
                 .ThenBy(p => p.Name)
                 .ToList();
+
+        // Fallback token matching if user included a store/city name alongside the product (e.g. "Fanta Lagos")
+        if (matchedProducts.Count == 0 && qLower.Contains(' '))
+        {
+            var words = qLower.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 3).ToList();
+            if (words.Count > 0)
+            {
+                matchedProducts = allProducts.Where(p =>
+                    words.Any(w =>
+                        p.Name.ToLowerInvariant().Contains(w) ||
+                        p.MasterSku.ToLowerInvariant().Contains(w)))
+                    .OrderByDescending(p => p.IsActive)
+                    .ThenBy(p => p.Name)
+                    .ToList();
+            }
+        }
 
         // Also check standalone ProductBarcode table in case navigation wasn't loaded in tests
         if (matchedProducts.Count == 0 && !string.IsNullOrWhiteSpace(qLower))
@@ -354,7 +401,9 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
 
             var effectiveRoll = ov?.RollPrice ?? product.RollPrice;
             var effectivePack = ov?.PackPrice ?? product.PackPrice;
-            var marginPct = effectivePrice > 0 && costPrice.HasValue
+            var hideSensitiveFinancials = IsCashierOnly();
+            var visibleCost = hideSensitiveFinancials ? (decimal?)null : costPrice;
+            var marginPct = !hideSensitiveFinancials && effectivePrice > 0 && costPrice.HasValue
                 ? Math.Round(((effectivePrice - costPrice.Value) / effectivePrice) * 100m, 1)
                 : 0m;
 
@@ -368,13 +417,13 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
                 ReorderPoint: reorderPt,
                 StockStatus: stockStatus,
                 SellingPrice: effectivePrice,
-                CostPrice: costPrice,
+                CostPrice: visibleCost,
                 RollPrice: effectiveRoll,
                 PackPrice: effectivePack,
                 HasStorePriceOverride: hasOverride,
                 PriceSource: priceSource,
                 MarginPercent: marginPct,
-                RetailValuation: qtyAvail * effectivePrice
+                RetailValuation: hideSensitiveFinancials ? 0m : qtyAvail * effectivePrice
             ));
         }
 
@@ -519,10 +568,16 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
                 (!string.IsNullOrWhiteSpace(d.DriverName) ? $", Driver: {d.DriverName}" : "") + ")"))
             : "No movement/delivery orders recorded for this SKU yet";
 
+        var cashierMode = IsCashierOnly();
+        var visibleTopCost = cashierMode ? (decimal?)null : costPrice;
+        var visibleRetailVal = cashierMode ? 0m : totalRetailVal;
+        var visibleCostVal = cashierMode ? 0m : totalCostVal;
+
         var summary =
             $"**{product.Name}** (`{product.MasterSku}` • Category: **{catName}** • Base Price: **₦{basePrice:N2}**" +
-            (costPrice.HasValue ? $" • Cost: ₦{costPrice.Value:N2}" : "") +
-            $") — Total Stock: **{totalAvail:N0} units** (Retail Value: ₦{totalRetailVal:N2}).\n" +
+            (visibleTopCost.HasValue ? $" • Cost: ₦{visibleTopCost.Value:N2}" : "") +
+            $") — Total Stock: **{totalAvail:N0} units**" +
+            (!cashierMode ? $" (Retail Value: ₦{visibleRetailVal:N2}).\n" : ".\n") +
             $"• **Per-Store Stock & Price:** {storeLines}.\n" +
             $"• **Barcodes:** {barcodeText}.\n" +
             $"• **Expiry & Batches:** {expiryText}.\n" +
@@ -538,14 +593,14 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
             Description: product.Description,
             IsActive: product.IsActive,
             BasePrice: basePrice,
-            CostPrice: costPrice,
+            CostPrice: visibleTopCost,
             RollPrice: product.RollPrice,
             PackPrice: product.PackPrice,
             TaxRate: product.TaxRate,
             TotalQuantityOnHand: totalOnHand,
             TotalQuantityAvailable: totalAvail,
-            TotalRetailValuation: totalRetailVal,
-            TotalCostValuation: totalCostVal,
+            TotalRetailValuation: visibleRetailVal,
+            TotalCostValuation: visibleCostVal,
             Barcodes: barcodeList,
             StoreBreakdowns: storeBreakdowns,
             Batches: batchDtos,
@@ -748,6 +803,7 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         string? storeOrStaffQuery = null,
         CancellationToken cancellationToken = default)
     {
+        EnsureManagerOrAbove("Staff Performance Leaderboards");
         var days = Math.Clamp(lookbackDays <= 0 ? 30 : lookbackDays, 1, 3650);
         var cutoff = DateTimeOffset.UtcNow.AddDays(-days);
         var qLower = (storeOrStaffQuery ?? string.Empty).Trim().ToLowerInvariant();
@@ -846,6 +902,7 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         string? storeQuery = null,
         CancellationToken cancellationToken = default)
     {
+        EnsureManagerOrAbove("Terminal Sales Leaderboards");
         var days = Math.Clamp(lookbackDays <= 0 ? 30 : lookbackDays, 1, 3650);
         var cutoff = DateTimeOffset.UtcNow.AddDays(-days);
         var qLower = (storeQuery ?? string.Empty).Trim().ToLowerInvariant();
@@ -942,6 +999,7 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         int limit = 20,
         CancellationToken cancellationToken = default)
     {
+        EnsureManagerOrAbove("Till Session Cash Drawer & Variance Audits");
         var take = Math.Clamp(limit <= 0 ? 20 : limit, 1, 50);
         var qLower = (filterQuery ?? string.Empty).Trim().ToLowerInvariant();
 
@@ -1176,6 +1234,7 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
         int limit = 25,
         CancellationToken cancellationToken = default)
     {
+        EnsureManagerOrAbove("Security Audit Trail Inspection");
         var take = Math.Clamp(limit <= 0 ? 25 : limit, 1, 50);
         var qLower = (searchQuery ?? string.Empty).Trim().ToLowerInvariant();
 
@@ -1390,6 +1449,310 @@ public class DeepSystemIntelligenceAiTools : IDeepSystemIntelligenceAiTools
             RecentDeliveries: deliveries.Take(15).ToList(),
             Summary: summary
         );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // 10. PROACTIVE MORNING BRIEFING & LOSS/ANOMALY ALERTS (WAVE A #2)
+    // ═════════════════════════════════════════════════════════════════════
+
+    public async Task<AiDailyBriefingReportDto> GetProactiveDailyBriefingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var isCashier = IsCashierOnly();
+        var alerts = new List<AiDailyBriefingAlertDto>();
+
+        // 1) Expiring within 14 days / Expired batches + Low-stock SKUs
+        var inventories = await SafeToListAsync(
+            _inventoryRepository.GetQueryable()
+                .Include(i => i.Store)
+                .Include(i => i.Variant)
+                    .ThenInclude(v => v.Product)
+                .Include(i => i.Batches),
+            cancellationToken);
+
+        var expiring14Count = 0;
+        var expiredCount = 0;
+        var lowStockCount = 0;
+
+        foreach (var inv in inventories)
+        {
+            var threshold = inv.ReorderPoint > 0 ? inv.ReorderPoint : 15;
+            if (inv.QuantityAvailable <= threshold)
+                lowStockCount++;
+
+            foreach (var b in inv.Batches.Where(x => x.QuantityAvailable > 0 && x.ExpiryDate.HasValue))
+            {
+                var daysLeft = (int)Math.Floor((b.ExpiryDate!.Value - now).TotalDays);
+                if (daysLeft < 0) expiredCount++;
+                else if (daysLeft <= 14) expiring14Count++;
+            }
+        }
+
+        if (expiredCount > 0 || expiring14Count > 0)
+        {
+            alerts.Add(new AiDailyBriefingAlertDto(
+                Category: "Expiry",
+                Severity: expiredCount > 0 ? "Critical" : "Warning",
+                Title: expiredCount > 0
+                    ? $"{expiredCount} Expired & {expiring14Count} Expiring Batch(es) (<14d)"
+                    : $"{expiring14Count} Batch(es) Expiring Within 14 Days",
+                Detail: "Review dated inventory batches immediately to prevent shelf write-offs.",
+                SuggestedPrompt: "Show expired and expiring soon product batches across all stores"
+            ));
+        }
+
+        if (lowStockCount > 0)
+        {
+            alerts.Add(new AiDailyBriefingAlertDto(
+                Category: "Stockout",
+                Severity: lowStockCount >= 5 ? "Critical" : "Warning",
+                Title: $"{lowStockCount} Low / At-Risk Stock SKU(s)",
+                Detail: "Inventory fell at or below reorder thresholds — run ML.NET stockout forecast to draft a restock requisition.",
+                SuggestedPrompt: "Run ML.NET stockout forecast and draft restock requisition"
+            ));
+        }
+
+        // 2) Pending / In-Transit / Disputed Deliveries
+        var pendingOrders = await SafeToListAsync(
+            _orderRepository.GetQueryable()
+                .Where(o => o.Status == InventoryOrderStatus.Dispatched ||
+                            o.Status == InventoryOrderStatus.Disputed ||
+                            o.Status == InventoryOrderStatus.Draft),
+            cancellationToken);
+
+        if (pendingOrders.Count > 0)
+        {
+            alerts.Add(new AiDailyBriefingAlertDto(
+                Category: "Delivery",
+                Severity: "Info",
+                Title: $"{pendingOrders.Count} Pending / In-Transit Movement Order(s)",
+                Detail: $"Active transfer orders awaiting dispatch, approval, or store receipt (e.g., {string.Join(", ", pendingOrders.Take(3).Select(o => o.OrderNumber))}).",
+                SuggestedPrompt: "List inventory movement orders and their delivery status"
+            ));
+        }
+
+        // 3) Financial & Loss Alerts (Manager+ only — hidden from Cashiers!)
+        var cashVarianceCount = 0;
+        var elevatedVoidStaffCount = 0;
+
+        if (!isCashier)
+        {
+            var recentTills = await SafeToListAsync(
+                _tillSessionRepository.GetQueryable()
+                    .Include(s => s.Staff)
+                    .Include(s => s.Terminal)
+                    .Where(s => s.OpenedAt >= now.AddDays(-7)),
+                cancellationToken);
+
+            var varianceTills = recentTills.Where(s => s.Variance.HasValue && s.Variance.Value != 0m).ToList();
+            cashVarianceCount = varianceTills.Count;
+
+            if (cashVarianceCount > 0)
+            {
+                var netVar = varianceTills.Sum(s => s.Variance ?? 0m);
+                alerts.Add(new AiDailyBriefingAlertDto(
+                    Category: "CashVariance",
+                    Severity: Math.Abs(netVar) >= 5000m ? "Critical" : "Warning",
+                    Title: $"{cashVarianceCount} Till Session Cash Variance(s) (Net ₦{netVar:N2})",
+                    Detail: "Cash drawer counted amounts differed from expected totals over the last 7 days.",
+                    SuggestedPrompt: "Show till sessions with cash variance"
+                ));
+            }
+
+            var recentVoids = await SafeToListAsync(
+                _transactionRepository.GetQueryable()
+                    .Include(t => t.Cashier)
+                    .Where(t => t.CreatedAt >= now.AddDays(-7) &&
+                                (t.Status == TransactionStatus.Voided || t.Type == TransactionType.Return || t.Type == TransactionType.Void)),
+                cancellationToken);
+
+            var voidGroups = recentVoids.GroupBy(t => t.CashierId).Where(g => g.Count() >= 3).ToList();
+            elevatedVoidStaffCount = voidGroups.Count;
+
+            if (elevatedVoidStaffCount > 0)
+            {
+                var topVoider = voidGroups.OrderByDescending(g => g.Count()).First();
+                var staffName = topVoider.First().Cashier?.FullName ?? "Cashier";
+                alerts.Add(new AiDailyBriefingAlertDto(
+                    Category: "VoidAnomaly",
+                    Severity: "Warning",
+                    Title: $"Elevated Void/Return Activity ({elevatedVoidStaffCount} Staff)",
+                    Detail: $"{staffName} recorded {topVoider.Count()} void/return transaction(s) in the last 7 days.",
+                    SuggestedPrompt: "Who is our best selling staff and check voids over the last 7 days"
+                ));
+            }
+        }
+
+        var criticalCount = alerts.Count(a => a.Severity == "Critical");
+        var roleScope = string.IsNullOrWhiteSpace(_tenantContext.SystemRole) ? "Staff" : _tenantContext.SystemRole;
+
+        var summary = alerts.Count == 0
+            ? $"☀️ **All Clear ({roleScope} Briefing):** Zero expired batches, zero low-stock emergencies, no stuck deliveries, and no cash variance alerts right now!"
+            : $"☀️ **Daily Retail Briefing ({alerts.Count} Alert(s), {criticalCount} Critical):** " +
+              string.Join(" • ", alerts.Select(a => $"**{a.Title}**"));
+
+        return new AiDailyBriefingReportDto(
+            GeneratedAt: now,
+            RoleScope: roleScope,
+            TotalAlerts: alerts.Count,
+            CriticalAlerts: criticalCount,
+            ExpiringWithin14DaysCount: expiring14Count + expiredCount,
+            StockoutRiskCount: lowStockCount,
+            PendingDeliveryCount: pendingOrders.Count,
+            CashVarianceCount: cashVarianceCount,
+            ElevatedVoidStaffCount: elevatedVoidStaffCount,
+            Alerts: alerts,
+            Summary: summary
+        );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // 11. VISION INVOICE / WAYBILL / SHELF-TAG LINE MATCHER (WAVE B #1)
+    // ═════════════════════════════════════════════════════════════════════
+
+    public async Task<AiInvoiceScanDraftResultDto> MatchExtractedInvoiceItemsAsync(
+        string? supplierName,
+        string? documentReference,
+        string itemsJsonOrText,
+        CancellationToken cancellationToken = default)
+    {
+        var parsedInputs = ParseExtractedInvoiceLines(itemsJsonOrText);
+        var products = await SafeToListAsync(
+            _productRepository.GetQueryable()
+                .Include(p => p.Variants)
+                    .ThenInclude(v => v.Barcodes),
+            cancellationToken);
+
+        var draftLines = new List<AiInvoiceLineDraftDto>();
+        foreach (var item in parsedInputs)
+        {
+            var q = item.Name.Trim().ToLowerInvariant();
+            var matchProd = products.FirstOrDefault(p =>
+                p.Name.ToLowerInvariant().Contains(q) ||
+                q.Contains(p.Name.ToLowerInvariant()) ||
+                p.MasterSku.Equals(item.Name.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                p.Variants.Any(v =>
+                    v.Sku.Equals(item.Name.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    v.Barcode.Equals(item.Name.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    v.Barcodes.Any(b => b.BarcodeValue.Equals(item.Name.Trim(), StringComparison.OrdinalIgnoreCase))));
+
+            var variant = matchProd?.Variants.FirstOrDefault(v => v.IsBaseUnit) ?? matchProd?.Variants.FirstOrDefault();
+            var suggestedSell = item.SellingPrice
+                ?? variant?.BasePrice
+                ?? (item.UnitCost.HasValue ? Math.Round(item.UnitCost.Value * 1.15m, 2) : (decimal?)null);
+
+            draftLines.Add(new AiInvoiceLineDraftDto(
+                ExtractedName: item.Name.Trim(),
+                MatchedProductName: matchProd?.Name,
+                MatchedSku: variant?.Sku ?? matchProd?.MasterSku,
+                MatchedVariantId: variant?.Id,
+                ExistsInCatalog: matchProd != null,
+                Quantity: item.Quantity > 0 ? item.Quantity : 1,
+                UnitCost: item.UnitCost ?? variant?.CostPrice,
+                SuggestedSellingPrice: suggestedSell,
+                BatchNumber: item.BatchNumber,
+                ExpiryDate: item.ExpiryDate,
+                RecommendedAction: matchProd != null ? "AddStock" : "CreateProduct"
+            ));
+        }
+
+        var matchedCount = draftLines.Count(l => l.ExistsInCatalog);
+        var newCount = draftLines.Count - matchedCount;
+
+        var summary = draftLines.Count == 0
+            ? "I scanned the document but could not extract structured line items. Try a clearer photo or list the items."
+            : $"📄 **Document Scan Ready**{(string.IsNullOrWhiteSpace(supplierName) ? "" : $" from **{supplierName}**")}{(string.IsNullOrWhiteSpace(documentReference) ? "" : $" (`{documentReference}`)")}: " +
+              $"extracted **{draftLines.Count}** item line(s) — **{matchedCount}** matched to existing catalog SKUs (ready to receive stock) and **{newCount}** new product(s). Review each line below to confirm!";
+
+        return new AiInvoiceScanDraftResultDto(
+            SupplierName: supplierName,
+            DocumentReference: documentReference,
+            TotalLinesExtracted: draftLines.Count,
+            MatchedCatalogCount: matchedCount,
+            NewProductCount: newCount,
+            Lines: draftLines,
+            Summary: summary
+        );
+    }
+
+    private sealed record RawInvoiceLine(string Name, int Quantity, decimal? UnitCost, decimal? SellingPrice, string? BatchNumber, string? ExpiryDate);
+
+    private static List<RawInvoiceLine> ParseExtractedInvoiceLines(string raw)
+    {
+        var result = new List<RawInvoiceLine>();
+        if (string.IsNullOrWhiteSpace(raw)) return result;
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("["))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.Object) continue;
+                    var name = TryGetJsonString(el, "name") ?? TryGetJsonString(el, "product") ?? TryGetJsonString(el, "item") ?? "";
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var qty = TryGetJsonInt(el, "quantity") ?? TryGetJsonInt(el, "qty") ?? 1;
+                    var cost = TryGetJsonDecimal(el, "unitCost") ?? TryGetJsonDecimal(el, "cost") ?? TryGetJsonDecimal(el, "costPrice");
+                    var sell = TryGetJsonDecimal(el, "sellingPrice") ?? TryGetJsonDecimal(el, "price");
+                    var batch = TryGetJsonString(el, "batchNumber") ?? TryGetJsonString(el, "batch");
+                    var exp = TryGetJsonString(el, "expiryDate") ?? TryGetJsonString(el, "expiry");
+                    result.Add(new RawInvoiceLine(name, qty, cost, sell, batch, exp));
+                }
+                if (result.Count > 0) return result;
+            }
+            catch { }
+        }
+
+        // Fallback plain newline parser ("Fanta 50cl | 50 | 400")
+        foreach (var line in trimmed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = line.Split(['|', ','], StringSplitOptions.TrimEntries);
+            if (parts.Length == 0 || string.IsNullOrWhiteSpace(parts[0])) continue;
+            var qty = parts.Length > 1 && int.TryParse(parts[1], out var q) ? q : 1;
+            var cost = parts.Length > 2 && decimal.TryParse(parts[2].Replace("₦", ""), out var c) ? c : (decimal?)null;
+            result.Add(new RawInvoiceLine(parts[0], qty, cost, null, parts.Length > 3 ? parts[3] : null, parts.Length > 4 ? parts[4] : null));
+        }
+
+        return result;
+    }
+
+    private static string? TryGetJsonString(JsonElement obj, string prop)
+    {
+        foreach (var p in obj.EnumerateObject())
+        {
+            if (p.Name.Equals(prop, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+                return p.Value.GetString();
+        }
+        return null;
+    }
+
+    private static int? TryGetJsonInt(JsonElement obj, string prop)
+    {
+        foreach (var p in obj.EnumerateObject())
+        {
+            if (p.Name.Equals(prop, StringComparison.OrdinalIgnoreCase))
+            {
+                if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var n)) return n;
+                if (p.Value.ValueKind == JsonValueKind.String && int.TryParse(p.Value.GetString(), out var ns)) return ns;
+            }
+        }
+        return null;
+    }
+
+    private static decimal? TryGetJsonDecimal(JsonElement obj, string prop)
+    {
+        foreach (var p in obj.EnumerateObject())
+        {
+            if (p.Name.Equals(prop, StringComparison.OrdinalIgnoreCase))
+            {
+                if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetDecimal(out var d)) return d;
+                if (p.Value.ValueKind == JsonValueKind.String && decimal.TryParse(p.Value.GetString()?.Replace("₦", "").Replace(",", ""), out var ds)) return ds;
+            }
+        }
+        return null;
     }
 
     private static async Task<List<T>> SafeToListAsync<T>(IQueryable<T> query, CancellationToken cancellationToken)

@@ -260,6 +260,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         int limit = 20,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Till Session cash drawer & variance reports are restricted to Supervisors, Store Managers, and Admins.");
         var take = Math.Clamp(limit <= 0 ? 20 : limit, 1, 50);
         var list = await SafeToListAsync(
             _tillSessionRepository.GetQueryable()
@@ -287,6 +289,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         Guid? storeId = null,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Executive profit margin & revenue analytics are restricted to Supervisors, Store Managers, and Admins.");
         var days = Math.Clamp(lookbackDays <= 0 ? 30 : lookbackDays, 1, 365);
         var end = DateTimeOffset.UtcNow;
         var start = end.AddDays(-days);
@@ -333,6 +337,8 @@ public class OperationsAndIntelligenceAiTools : IOperationsAndIntelligenceAiTool
         int limit = 25,
         CancellationToken cancellationToken = default)
     {
+        if (string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Security Audit Trail inspection is restricted to Supervisors, Store Managers, and Admins.");
         var take = Math.Clamp(limit <= 0 ? 25 : limit, 1, 50);
         var query = _auditLogRepository.GetQueryable().Include(a => a.User).AsQueryable();
 

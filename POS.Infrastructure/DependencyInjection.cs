@@ -53,6 +53,7 @@ public static class DependencyInjection
         services.AddScoped<ILoyaltyLedgerRepository, LoyaltyLedgerRepository>();
         services.AddScoped<IAiChatSessionRepository, AiChatSessionRepository>();
         services.AddScoped<IAiChatMessageRepository, AiChatMessageRepository>();
+        services.AddScoped<IAiChatAttachmentRepository, AiChatAttachmentRepository>();
 
         return services;
     }

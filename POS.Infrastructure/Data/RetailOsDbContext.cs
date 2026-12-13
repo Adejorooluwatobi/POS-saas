@@ -58,6 +58,7 @@ public class RetailOsDbContext : DbContext
     public DbSet<GiftCardTransaction> GiftCardTransactions => Set<GiftCardTransaction>();
     public DbSet<AiChatSession> AiChatSessions => Set<AiChatSession>();
     public DbSet<AiChatMessage> AiChatMessages => Set<AiChatMessage>();
+    public DbSet<AiChatAttachment> AiChatAttachments => Set<AiChatAttachment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -134,6 +135,8 @@ public class RetailOsDbContext : DbContext
             !s.IsArchived && (_tenant.UserId == null || s.UserId == _tenant.UserId));
         modelBuilder.Entity<AiChatMessage>().HasQueryFilter(m =>
             !m.Session.IsArchived && (_tenant.UserId == null || m.Session.UserId == _tenant.UserId));
+        modelBuilder.Entity<AiChatAttachment>().HasQueryFilter(a =>
+            _tenant.UserId == null || a.UserId == _tenant.UserId);
 
         // ── Npgsql ENUM MAPPINGS ─────────────────────────────────────────────
         modelBuilder.HasPostgresEnum<TerminalStatus>();

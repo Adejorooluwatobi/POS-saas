@@ -44,6 +44,45 @@ public class AiChatMessageConfiguration : IEntityTypeConfiguration<AiChatMessage
         builder.Property(x => x.ProviderUsed)
             .HasMaxLength(120);
 
+        builder.Property(x => x.FeedbackNote)
+            .HasMaxLength(500);
+
         builder.HasIndex(x => new { x.SessionId, x.CreatedAt });
+    }
+}
+
+public class AiChatAttachmentConfiguration : IEntityTypeConfiguration<AiChatAttachment>
+{
+    public void Configure(EntityTypeBuilder<AiChatAttachment> builder)
+    {
+        builder.ToTable("ai_chat_attachments");
+        builder.HasKey(x => x.Id);
+
+        builder.Property(x => x.FileName)
+            .IsRequired()
+            .HasMaxLength(260);
+
+        builder.Property(x => x.ContentType)
+            .IsRequired()
+            .HasMaxLength(120);
+
+        builder.Property(x => x.StorageProvider)
+            .IsRequired()
+            .HasMaxLength(40);
+
+        builder.Property(x => x.CloudinaryPublicId)
+            .HasMaxLength(320);
+
+        builder.Property(x => x.CloudinaryResourceType)
+            .HasMaxLength(32);
+
+        builder.Property(x => x.StorageUrl)
+            .HasMaxLength(1024);
+
+        builder.Property(x => x.ExtractedTextPreview)
+            .HasMaxLength(1000);
+
+        builder.HasIndex(x => new { x.UserId, x.SessionId, x.CreatedAt });
+        builder.HasIndex(x => x.MessageId);
     }
 }

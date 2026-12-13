@@ -9,6 +9,7 @@ using Microsoft.Extensions.AI;
 using NSubstitute;
 using POS.AI.Agents;
 using POS.AI.Agents.Tools;
+using POS.AI.History;
 using POS.AI.Models;
 using POS.AI.Providers;
 using POS.Domain.Entities;
@@ -39,7 +40,8 @@ public class PosAiDeepIntelligenceTests
         IEnumerable<Transaction>? transactions = null,
         IEnumerable<AuditLog>? auditLogs = null,
         IEnumerable<Store>? stores = null,
-        Guid? tenantId = null)
+        Guid? tenantId = null,
+        string systemRole = "TenantAdmin")
     {
         var prodRepo = Substitute.For<IProductRepository>();
         prodRepo.GetQueryable().Returns((products ?? []).AsQueryable());
@@ -94,7 +96,8 @@ public class PosAiDeepIntelligenceTests
 
         var ctx = Substitute.For<ITenantContext>();
         ctx.TenantId.Returns(tenantId ?? Guid.NewGuid());
-        ctx.IsSuperAdmin.Returns(false);
+        ctx.SystemRole.Returns(systemRole);
+        ctx.IsSuperAdmin.Returns(systemRole == "SuperAdmin");
 
         return new DeepSystemIntelligenceAiTools(
             prodRepo, varRepo, bcRepo, ovRepo, invRepo, ordRepo, movRepo,
@@ -330,5 +333,162 @@ public class PosAiDeepIntelligenceTests
         r3.ExecutedTools.Should().Contain("MarketingAndSupplyChainAiTools.ListProducts");
         r3.Reply.Should().Contain("fanta");
         r3.ActionCards.Should().ContainSingle(c => c.CardType == "ProductCatalogList");
+    }
+
+    [Fact]
+    public async Task PosAi_RoleGuardrails_CashierRedactsCostsAndBlocksManagementReports()
+    {
+        var tenantId = Guid.NewGuid();
+        var lagos = new Store { Id = Guid.NewGuid(), TenantId = tenantId, Code = "LAG", Name = "lagos airealtage mall", Address = "Ikeja", City = "Lagos", Country = "Nigeria", Timezone = "Africa/Lagos", IsActive = true };
+        var product = new Product { Id = Guid.NewGuid(), TenantId = tenantId, MasterSku = "SKU-FAN-1", Name = "fanta", IsActive = true };
+        var variant = new ProductVariant { Id = Guid.NewGuid(), TenantId = tenantId, ProductId = product.Id, Product = product, Barcode = "111222", Sku = "SKU-FAN-1", BasePrice = 450m, CostPrice = 400m, IsActive = true };
+        product.Variants.Add(variant);
+        var inv = new Inventory { Id = Guid.NewGuid(), TenantId = tenantId, VariantId = variant.Id, StoreId = lagos.Id, Store = lagos, QuantityOnHand = 100 };
+
+        var cashierTools = BuildDeepTools(products: [product], variants: [variant], inventories: [inv], stores: [lagos], tenantId: tenantId, systemRole: "Cashier");
+
+        // Act: Cashier looks up Fanta (allowed) vs management reports (blocked)
+        var prod = await cashierTools.InspectProductDeepDetailsAsync("fanta");
+        Func<Task> staffAct = () => cashierTools.GetStaffPerformanceLeaderboardAsync(30);
+        Func<Task> tillAct = () => cashierTools.InspectTillSessionsDeepAsync();
+        Func<Task> auditAct = () => cashierTools.InspectAuditLogsDeepAsync();
+
+        // Assert: Selling price & stock visible; cost price & margins redacted; management reports blocked
+        prod.Found.Should().BeTrue();
+        prod.BasePrice.Should().Be(450m);
+        prod.TotalQuantityAvailable.Should().Be(100);
+        prod.CostPrice.Should().BeNull();
+        prod.TotalCostValuation.Should().Be(0m);
+        prod.StoreBreakdowns[0].CostPrice.Should().BeNull();
+        prod.StoreBreakdowns[0].MarginPercent.Should().Be(0m);
+
+        await staffAct.Should().ThrowAsync<UnauthorizedAccessException>();
+        await tillAct.Should().ThrowAsync<UnauthorizedAccessException>();
+        await auditAct.Should().ThrowAsync<UnauthorizedAccessException>();
+    }
+
+    [Fact]
+    public async Task PosAi_ProactiveDailyBriefing_SurfacesExpiryLowStockDeliveriesAndCashVariance()
+    {
+        var tenantId = Guid.NewGuid();
+        var store = new Store { Id = Guid.NewGuid(), TenantId = tenantId, Code = "LAG", Name = "lagos airealtage mall", Address = "Ikeja", City = "Lagos", Country = "Nigeria", Timezone = "Africa/Lagos", IsActive = true };
+        var prod = new Product { Id = Guid.NewGuid(), TenantId = tenantId, MasterSku = "SKU-1", Name = "Milk", IsActive = true };
+        var variant = new ProductVariant { Id = Guid.NewGuid(), TenantId = tenantId, ProductId = prod.Id, Product = prod, Barcode = "111", Sku = "SKU-1", BasePrice = 1000m, IsActive = true };
+        var inv = new Inventory { Id = Guid.NewGuid(), TenantId = tenantId, VariantId = variant.Id, Variant = variant, StoreId = store.Id, Store = store, QuantityOnHand = 5, ReorderPoint = 20 };
+        inv.Batches.Add(new InventoryBatch { Id = Guid.NewGuid(), TenantId = tenantId, InventoryId = inv.Id, VariantId = variant.Id, StoreId = store.Id, BatchNumber = "B1", QuantityOnHand = 5, ExpiryDate = DateTimeOffset.UtcNow.AddDays(5) });
+
+        var pendingOrder = new InventoryOrder { Id = Guid.NewGuid(), TenantId = tenantId, OrderNumber = "INV-TRANSIT-1", Type = InventoryOrderType.HqToStore, Status = InventoryOrderStatus.Dispatched, DestinationStoreId = store.Id, CreatedByStaffId = Guid.NewGuid() };
+        var varianceTill = new TillSession { Id = Guid.NewGuid(), TerminalId = Guid.NewGuid(), StaffId = Guid.NewGuid(), Status = SessionStatus.Closed, OpeningFloat = 10000m, Variance = -7500m, OpenedAt = DateTimeOffset.UtcNow.AddHours(-6) };
+
+        var mgrTools = BuildDeepTools(inventories: [inv], orders: [pendingOrder], tillSessions: [varianceTill], stores: [store], tenantId: tenantId, systemRole: "Manager");
+        var cashierTools = BuildDeepTools(inventories: [inv], orders: [pendingOrder], tillSessions: [varianceTill], stores: [store], tenantId: tenantId, systemRole: "Cashier");
+
+        var mgrBrief = await mgrTools.GetProactiveDailyBriefingAsync();
+        var cashierBrief = await cashierTools.GetProactiveDailyBriefingAsync();
+
+        mgrBrief.ExpiringWithin14DaysCount.Should().Be(1);
+        mgrBrief.StockoutRiskCount.Should().Be(1);
+        mgrBrief.PendingDeliveryCount.Should().Be(1);
+        mgrBrief.CashVarianceCount.Should().Be(1);
+        mgrBrief.TotalAlerts.Should().Be(4);
+
+        // Cashier sees stock/expiry/delivery alerts, NEVER till cash variances
+        cashierBrief.CashVarianceCount.Should().Be(0);
+        cashierBrief.TotalAlerts.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task PosAi_VisionInvoiceScanMatcher_MatchesExistingSkusAndFlagsNewProducts()
+    {
+        var tenantId = Guid.NewGuid();
+        var prod = new Product { Id = Guid.NewGuid(), TenantId = tenantId, MasterSku = "SKU-DAI-FAN-693", Name = "fanta", IsActive = true };
+        var variant = new ProductVariant { Id = Guid.NewGuid(), TenantId = tenantId, ProductId = prod.Id, Product = prod, Barcode = "5449000", Sku = "SKU-DAI-FAN-693", BasePrice = 450m, CostPrice = 400m, IsActive = true };
+        prod.Variants.Add(variant);
+
+        var tools = BuildDeepTools(products: [prod], variants: [variant], tenantId: tenantId);
+        var extractedJson = "[{\"name\":\"Fanta\",\"quantity\":120,\"unitCost\":390,\"batchNumber\":\"BCH-99\",\"expiryDate\":\"2027-08-01\"},{\"name\":\"Maltina Can\",\"quantity\":48,\"unitCost\":500}]";
+
+        var draft = await tools.MatchExtractedInvoiceItemsAsync("NBC Bottling", "INV-8821", extractedJson);
+
+        draft.TotalLinesExtracted.Should().Be(2);
+        draft.MatchedCatalogCount.Should().Be(1);
+        draft.NewProductCount.Should().Be(1);
+        draft.Lines[0].ExistsInCatalog.Should().BeTrue();
+        draft.Lines[0].MatchedSku.Should().Be("SKU-DAI-FAN-693");
+        draft.Lines[0].RecommendedAction.Should().Be("AddStock");
+        draft.Lines[1].ExistsInCatalog.Should().BeFalse();
+        draft.Lines[1].RecommendedAction.Should().Be("CreateProduct");
+    }
+
+    [Fact]
+    public async Task PosAi_NigerianPidginPhrasing_And_MessageFeedbackPersistence_WorkCleanly()
+    {
+        // Part A: Nigerian English / Pidgin offline routing
+        var deepTools = Substitute.For<IDeepSystemIntelligenceAiTools>();
+        deepTools.InspectProductDeepDetailsAsync("Fanta", Arg.Any<CancellationToken>())
+            .Returns(new AiProductDeepProfileDto(
+                true, Guid.NewGuid(), "fanta", "SKU-DAI-FAN-693", "Dairy & Beverages", null, null, true, 450m, 400m, null, null, 7.5m,
+                50000, 50000, 22500000m, 20000000m, ["SKU-DAI-FAN-693"], [], [], [], [], [],
+                "Fanta has 50,000 units remaining across Lagos and Ogun stores @ ₦450.00."));
+        deepTools.GetStaffPerformanceLeaderboardAsync(30, null, Arg.Any<CancellationToken>())
+            .Returns(new AiStaffLeaderboardReportDto(30, null, "Chidinma Okafor", 125000m, 170000m, 12, [], "Top seller is Chidinma Okafor (₦125,000.00)."));
+
+        var providerMgr = Substitute.For<IAiProviderManager>();
+        providerMgr.HasAnyLiveProviderConfigured().Returns(false);
+        var ctx = Substitute.For<ITenantContext>();
+        ctx.SystemRole.Returns("TenantAdmin");
+
+        var orchestrator = new PosCopilotOrchestrator(
+            [], Substitute.For<IGiftCardAiTools>(), Substitute.For<IOnboardingAiTools>(),
+            Substitute.For<ICatalogInventoryAiTools>(), Substitute.For<IAnalyticsAndOperationsAiTools>(),
+            Substitute.For<ITenantAndDirectoryAiTools>(), ctx, Substitute.For<IChatClient>(), providerMgr,
+            deepTools: deepTools);
+
+        var pidgin1 = await orchestrator.ProcessPromptAsync(new CopilotChatRequestDto("how many Fanta remain for Lagos shop?", PreferredProvider: "Offline"));
+        var pidgin2 = await orchestrator.ProcessPromptAsync(new CopilotChatRequestDto("who sell pass this week?", PreferredProvider: "Offline"));
+
+        pidgin1.ExecutedTools.Should().Contain("DeepSystemIntelligenceAiTools.InspectProductDeepDetails");
+        pidgin2.ExecutedTools.Should().Contain("DeepSystemIntelligenceAiTools.GetStaffPerformanceLeaderboard");
+
+        // Part B: Thumbs Up / Down feedback persistence scoped to signed-in user
+        var userId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+        var sessions = new List<AiChatSession>();
+        var messages = new List<AiChatMessage>();
+
+        var sRepo = Substitute.For<IAiChatSessionRepository>();
+        sRepo.GetQueryable().Returns(_ => sessions.AsQueryable());
+        sRepo.AddAsync(Arg.Any<AiChatSession>()).Returns(ci => { sessions.Add(ci.Arg<AiChatSession>()); return Task.CompletedTask; });
+
+        var mRepo = Substitute.For<IAiChatMessageRepository>();
+        mRepo.GetQueryable().Returns(_ => messages.AsQueryable());
+        mRepo.AddAsync(Arg.Any<AiChatMessage>()).Returns(ci =>
+        {
+            var m = ci.Arg<AiChatMessage>();
+            var parent = sessions.First(s => s.Id == m.SessionId);
+            m.Session = parent;
+            parent.Messages.Add(m);
+            messages.Add(m);
+            return Task.CompletedTask;
+        });
+
+        var uCtx = Substitute.For<ITenantContext>();
+        uCtx.UserId.Returns(userId);
+        var oCtx = Substitute.For<ITenantContext>();
+        oCtx.UserId.Returns(otherUserId);
+
+        var svcUser = new AiChatHistoryService(sRepo, mRepo, uCtx, Substitute.For<IUnitOfWork>());
+        var svcOther = new AiChatHistoryService(sRepo, mRepo, oCtx, Substitute.For<IUnitOfWork>());
+
+        var (sid, mid) = await svcUser.SaveTurnWithIdsAsync(null, null, "Check Fanta", new CopilotChatResponseDto("Check Fanta", "50,000 left", "Gemini Live", [], [], DateTimeOffset.UtcNow));
+        sid.Should().NotBeNull();
+        mid.Should().NotBeNull();
+
+        (await svcOther.SetMessageFeedbackAsync(mid!.Value, new AiMessageFeedbackRequestDto(-1))).Should().BeFalse();
+        (await svcUser.SetMessageFeedbackAsync(mid.Value, new AiMessageFeedbackRequestDto(1, "Spot on"))).Should().BeTrue();
+
+        var detail = await svcUser.GetSessionDetailAsync(sid!.Value);
+        detail!.Messages.First(m => m.Id == mid.Value).FeedbackRating.Should().Be(1);
+        detail.Messages.First(m => m.Id == mid.Value).FeedbackNote.Should().Be("Spot on");
     }
 }

@@ -19,6 +19,7 @@ public interface IPosCopilotOrchestrator
 {
     IReadOnlyList<AiToolCapabilityDto> GetAllRegisteredToolCapabilities();
     Task<CopilotChatResponseDto> ProcessPromptAsync(CopilotChatRequestDto request, CancellationToken cancellationToken = default);
+    Task<CopilotChatResponseDto> ProcessPromptAsync(CopilotChatRequestDto request, Func<string, Task>? onProgressStep, CancellationToken cancellationToken = default);
 }
 
 public class PosCopilotOrchestrator : IPosCopilotOrchestrator
@@ -82,8 +83,14 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
     public IReadOnlyList<AiToolCapabilityDto> GetAllRegisteredToolCapabilities()
         => _toolModules.SelectMany(m => m.GetCapabilities()).ToList();
 
+    public Task<CopilotChatResponseDto> ProcessPromptAsync(
+        CopilotChatRequestDto request,
+        CancellationToken cancellationToken = default)
+        => ProcessPromptAsync(request, null, cancellationToken);
+
     public async Task<CopilotChatResponseDto> ProcessPromptAsync(
         CopilotChatRequestDto request,
+        Func<string, Task>? onProgressStep,
         CancellationToken cancellationToken = default)
     {
         var prompt = (request.Prompt ?? string.Empty).Trim();
@@ -96,7 +103,15 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
 
         if (!wantsOfflineOnly && _providerManager.HasAnyLiveProviderConfigured())
         {
-            var (nativeResult, failBanner, exhaustedAll) = await TryRunNativeLlmAgentLoopAsync(request, prompt, cancellationToken);
+            if (onProgressStep != null)
+            {
+                var initMsg = !string.IsNullOrWhiteSpace(request.ImageBase64)
+                    ? "📷 Analyzing uploaded image with Gemini Vision..."
+                    : "🧠 Understanding your request & selecting live RetailOS tools...";
+                await onProgressStep(initMsg);
+            }
+
+            var (nativeResult, failBanner, exhaustedAll) = await TryRunNativeLlmAgentLoopAsync(request, prompt, onProgressStep, cancellationToken);
             if (nativeResult != null)
             {
                 return nativeResult;
@@ -104,6 +119,11 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             cloudFallbackTriggered = true;
             cloudQuotaFailureBanner = failBanner;
             allCloudQuotasExhausted = exhaustedAll;
+        }
+
+        if (onProgressStep != null)
+        {
+            await onProgressStep("⚙️ Running Offline ML.NET & live PostgreSQL query engine...");
         }
 
         // ── Layer 3: Offline ML.NET + Rule-Based Engine (Zero-Key / Cloud-Outage Safety Net) ──
@@ -123,6 +143,7 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
     private async Task<(CopilotChatResponseDto? Response, string? FailureBanner, bool AllQuotasExhausted)> TryRunNativeLlmAgentLoopAsync(
         CopilotChatRequestDto request,
         string prompt,
+        Func<string, Task>? onProgressStep,
         CancellationToken cancellationToken)
     {
         var isSuperAdmin = _tenantContext.IsSuperAdmin;
@@ -137,20 +158,32 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             Temperature = 0.2f
         };
 
-        if (!string.IsNullOrWhiteSpace(request.PreferredProvider))
+        var hasImageAttachment = !string.IsNullOrWhiteSpace(request.ImageBase64);
+        if (hasImageAttachment)
+        {
+            // Force Gemini Vision first whenever an invoice/waybill/shelf-tag photo is uploaded
+            chatOptions.AdditionalProperties ??= new AdditionalPropertiesDictionary();
+            chatOptions.AdditionalProperties["PreferredProvider"] = "Gemini";
+        }
+        else if (!string.IsNullOrWhiteSpace(request.PreferredProvider))
         {
             chatOptions.AdditionalProperties ??= new AdditionalPropertiesDictionary();
             chatOptions.AdditionalProperties["PreferredProvider"] = request.PreferredProvider.Trim();
         }
 
+        var isCashier = string.Equals(_tenantContext.SystemRole, "Cashier", StringComparison.OrdinalIgnoreCase);
         var roleInstruction = isSuperAdmin
             ? "ACTIVE USER ROLE: System Super Admin. " +
               "CAN DO (WRITE): Create new Tenants (InteractiveCreateTenant), Suspend/Activate/SoftDelete/Restore Tenants (ExecuteTenantLifecycle), and View/Update Tenant Subscriptions & Quotas (ManageTenantSubscription). " +
               "CAN DO (READ-ONLY): Inspect tenants, stores, customers, staff, products, categories, inventory, gift cards, promotions, terminals, transactions, till sessions, analytics, and audit logs. " +
               "CANNOT DO: Never create/modify/deactivate tenant operational records (gift cards, products, categories, customers, staff, roles, stores, inventory, promotions, coupons, loyalty settings, terminals, requisitions, or inventory orders). Politely explain read-only oversight if asked."
-            : "ACTIVE USER ROLE: Tenant Admin / Store Staff (FULL OPERATIONAL ACCESS within their tenant scope). " +
-              "CAN DO: Manage Customers (list/create/soft-deactivate/history), Staff (list/create with auto-generated temp password & 4-digit POS PIN/soft-delete to bin/restore/reset password), Roles, Stores, Products, Categories, Inventory, Gift Cards (issue/print/balance/freeze/unfreeze/recharge/link/transfer/delete), Promotions, Coupons, Loyalty settings, Stock Requisitions, Inventory Orders, POS Terminals, Executive Analytics, and Read-Only Transactions, Till Sessions, & Audit Logs. " +
-              "CANNOT DO: Cannot create/suspend Tenants or modify Subscriptions (SuperAdmin only). Transactions and Till Sessions are strictly READ-ONLY for financial safety. Never permanently purge records — always use Soft-Delete / Deactivate with confirmation.";
+            : (isCashier
+                ? "ACTIVE USER ROLE: Cashier (Frontline Store Staff). " +
+                  "CAN DO: Look up product selling prices, barcodes, stock levels, categories, customer profiles/loyalty points, gift card balances, and daily stock alerts. " +
+                  "CANNOT DO: Cost prices, profit margins, staff/terminal sales leaderboards, till cash variances, executive profit reports, and security audit logs are restricted to Supervisors, Store Managers, and Admins."
+                : $"ACTIVE USER ROLE: {(string.IsNullOrWhiteSpace(_tenantContext.SystemRole) ? "Tenant Admin / Manager" : _tenantContext.SystemRole)} (FULL OPERATIONAL ACCESS within tenant scope). " +
+                  "CAN DO: Manage Customers, Staff (with auto-generated temp password & 4-digit POS PIN), Roles, Stores, Products, Categories, Inventory, Gift Cards, Promotions, Coupons, Loyalty settings, Stock Requisitions, Inventory Orders, POS Terminals, Executive Analytics, Leaderboards, Forensics, Daily Briefings, Vision Invoice Scanning, and Read-Only Transactions, Till Sessions, & Audit Logs. " +
+                  "CANNOT DO: Cannot create/suspend Tenants or modify Subscriptions (SuperAdmin only). Transactions and Till Sessions are strictly READ-ONLY for financial safety. Never permanently purge records — always use Soft-Delete / Deactivate with confirmation.");
 
         var systemPrompt =
             "You are RetailOS AI Agent (Retail Agent), a smart, conversational, enterprise POS assistant connected to live PostgreSQL data, MediatR business commands, and custom ML.NET models.\n" +
@@ -168,6 +201,9 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             "   - 'Which staff or card purchased this?', 'Was it a registered customer or anonymous?' -> ALWAYS call InspectPurchaseAndCardForensics.\n" +
             "   - 'Who did this?' / security trail / what changed -> ALWAYS call InspectAuditLogsDeep.\n" +
             "   - Expiring soon / expired batches / recent deliveries -> ALWAYS call InspectExpiringBatchesAndDeliveries.\n" +
+            "   - Morning briefing / daily alerts / what needs attention today -> ALWAYS call GetProactiveDailyBriefing.\n" +
+            "   - Uploaded photo of a supplier invoice, delivery waybill, or shelf price tag -> carefully read EVERY product name, quantity, cost/selling price, batch number, and expiry date from the image, then IMMEDIATELY call MatchExtractedInvoiceItems with a JSON array of the extracted lines so the user gets a one-click confirmation card!\n" +
+            "   - Nigerian English & Pidgin support: Understand natural retail phrasing like 'how many Fanta remain for Lagos shop?', 'how much we dey sell Fanta?', 'who sell pass this week?', 'which card dem use buy am?', 'who touch this item?' and call the exact matching C# tool(s), replying clearly.\n" +
             "3. Slot-Filling Creation Tools:\n" +
             "   - Creating a Customer -> call InteractiveCreateCustomer with any details provided; if FirstName or Phone/Email is missing, ask clearly and let the user fill the inline form.\n" +
             "   - Creating a Staff member -> call InteractiveCreateStaff with any details provided (including roleName like 'Store Manager' and storeName). If FirstName, LastName, or Email is missing, ask clearly and let the user fill the inline form. Remind them a one-time temporary login password & 4-digit POS PIN will be auto-generated upon confirmation.\n" +
@@ -186,7 +222,7 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             "   - NEVER invent or hallucinate IDs, balances, counts, or revenue figures — always report exact tool outputs.\n" +
             "6. When a write tool prepares a Draft Confirmation Card or Inline Form, summarize the exact preview and guide the user to click the button below to confirm.";
 
-        var messages = BuildLlmConversationMessages(systemPrompt, request.History, prompt);
+        var messages = BuildLlmConversationMessages(systemPrompt, request.History, prompt, request.ImageBase64, request.ImageMimeType);
 
         string providerUsed = "Gemini";
         string modelId = "gemini-3.5-flash-lite";
@@ -268,6 +304,11 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
 
             foreach (var call in functionCalls)
             {
+                if (onProgressStep != null)
+                {
+                    await onProgressStep(FormatToolProgressLabel(call.Name));
+                }
+
                 var (toolJson, toolSummary) = await DispatchLlmToolCallAsync(
                     call,
                     request,
@@ -1269,6 +1310,28 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
                     return (JsonSerializer.Serialize(rep, ToolJsonOptions), rep.Summary);
                 }
 
+                case "GetProactiveDailyBriefing":
+                {
+                    if (_deepTools == null) break;
+                    var rep = await _deepTools.GetProactiveDailyBriefingAsync(cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.GetProactiveDailyBriefing");
+                    actionCards.Add(BuildDailyBriefingCard(rep));
+                    return (JsonSerializer.Serialize(rep, ToolJsonOptions), rep.Summary);
+                }
+
+                case "MatchExtractedInvoiceItems":
+                {
+                    if (_deepTools == null) break;
+                    var rep = await _deepTools.MatchExtractedInvoiceItemsAsync(
+                        GetStringArg(args, "supplierName"),
+                        GetStringArg(args, "documentReference"),
+                        GetStringArg(args, "itemsJsonOrText") ?? "",
+                        cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.MatchExtractedInvoiceItems");
+                    actionCards.Add(BuildInvoiceScanDraftCard(rep));
+                    return (JsonSerializer.Serialize(rep, ToolJsonOptions), rep.Summary);
+                }
+
                 default:
                     return (JsonSerializer.Serialize(new { error = $"Unknown tool '{fnName}'." }, ToolJsonOptions), string.Empty);
             }
@@ -1336,10 +1399,25 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
         bool allCloudQuotasExhausted,
         CancellationToken cancellationToken)
     {
-        var lower = prompt.ToLowerInvariant();
+        var normalizedPrompt = NormalizeLocalRetailPhrasing(prompt);
+        var lower = normalizedPrompt.ToLowerInvariant();
         var executedTools = new List<string>();
         var actionCards = new List<CopilotActionCardDto>();
         var summaryParts = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(request.ImageBase64) && string.IsNullOrWhiteSpace(prompt))
+        {
+            summaryParts.Add("📷 Image scanning requires live Gemini Vision. Check that `GEMINI_API_KEY` is active and click **↻ Retry Cloud**.");
+            executedTools.Add("VisionGuard.RequiresLiveGemini");
+        }
+
+        if (_deepTools != null && (lower.Contains("briefing") || lower.Contains("morning report") || lower.Contains("what needs attention") || lower.Contains("daily alert")))
+        {
+            var brief = await _deepTools.GetProactiveDailyBriefingAsync(cancellationToken);
+            executedTools.Add("DeepSystemIntelligenceAiTools.GetProactiveDailyBriefing");
+            summaryParts.Add(brief.Summary);
+            actionCards.Add(BuildDailyBriefingCard(brief));
+        }
 
         var lastAssistantText = request.History?
             .LastOrDefault(m => m.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase))?
@@ -1497,7 +1575,7 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             lower.Contains("about product") || Regex.IsMatch(lower, @"\b(sku-[a-z0-9\-]+)\b");
 
         var extractedProductQuery = (!isProductCreateIntent && !isInventoryUpdateIntent && !isGiftCardMention)
-            ? ExtractProductQueryFromPrompt(prompt)
+            ? ExtractProductQueryFromPrompt(normalizedPrompt)
             : null;
 
         var isListAllProductsIntent = !isProductCreateIntent && !isInventoryUpdateIntent && !isGiftCardMention &&
@@ -1580,29 +1658,53 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             if (isBestStaffIntent)
             {
                 ranDeepLeaderboardOrForensics = true;
-                var rep = await _deepTools.GetStaffPerformanceLeaderboardAsync(30, null, cancellationToken);
-                executedTools.Add("DeepSystemIntelligenceAiTools.GetStaffPerformanceLeaderboard");
-                summaryParts.Add(rep.Summary);
-                actionCards.Add(BuildStaffLeaderboardCard(rep));
+                try
+                {
+                    var rep = await _deepTools.GetStaffPerformanceLeaderboardAsync(30, null, cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.GetStaffPerformanceLeaderboard");
+                    summaryParts.Add(rep.Summary);
+                    actionCards.Add(BuildStaffLeaderboardCard(rep));
+                }
+                catch (UnauthorizedAccessException ua)
+                {
+                    executedTools.Add("PolicyGuard.RoleRestricted");
+                    summaryParts.Add(ua.Message);
+                }
             }
 
             if (isBestTerminalIntent)
             {
                 ranDeepLeaderboardOrForensics = true;
-                var rep = await _deepTools.GetTerminalPerformanceLeaderboardAsync(30, null, cancellationToken);
-                executedTools.Add("DeepSystemIntelligenceAiTools.GetTerminalPerformanceLeaderboard");
-                summaryParts.Add(rep.Summary);
-                actionCards.Add(BuildTerminalLeaderboardCard(rep));
+                try
+                {
+                    var rep = await _deepTools.GetTerminalPerformanceLeaderboardAsync(30, null, cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.GetTerminalPerformanceLeaderboard");
+                    summaryParts.Add(rep.Summary);
+                    actionCards.Add(BuildTerminalLeaderboardCard(rep));
+                }
+                catch (UnauthorizedAccessException ua)
+                {
+                    executedTools.Add("PolicyGuard.RoleRestricted");
+                    summaryParts.Add(ua.Message);
+                }
             }
 
             if (isTillIntent)
             {
                 ranDeepLeaderboardOrForensics = true;
-                var tillFilter = lower.Contains("open") ? "open" : (lower.Contains("variance") ? "variance" : null);
-                var rep = await _deepTools.InspectTillSessionsDeepAsync(tillFilter, 20, cancellationToken);
-                executedTools.Add("DeepSystemIntelligenceAiTools.InspectTillSessionsDeep");
-                summaryParts.Add(rep.Summary);
-                actionCards.Add(BuildTillSessionDeepCard(rep));
+                try
+                {
+                    var tillFilter = lower.Contains("open") ? "open" : (lower.Contains("variance") ? "variance" : null);
+                    var rep = await _deepTools.InspectTillSessionsDeepAsync(tillFilter, 20, cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.InspectTillSessionsDeep");
+                    summaryParts.Add(rep.Summary);
+                    actionCards.Add(BuildTillSessionDeepCard(rep));
+                }
+                catch (UnauthorizedAccessException ua)
+                {
+                    executedTools.Add("PolicyGuard.RoleRestricted");
+                    summaryParts.Add(ua.Message);
+                }
             }
 
             if (isPurchaseForensicsIntent)
@@ -1618,11 +1720,19 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             if (isAuditIntent)
             {
                 ranDeepLeaderboardOrForensics = true;
-                var aQuery = ExtractAuditQueryFromPrompt(prompt);
-                var rep = await _deepTools.InspectAuditLogsDeepAsync(aQuery, 25, cancellationToken);
-                executedTools.Add("DeepSystemIntelligenceAiTools.InspectAuditLogsDeep");
-                summaryParts.Add(rep.Summary);
-                actionCards.Add(BuildAuditLogDeepCard(rep));
+                try
+                {
+                    var aQuery = ExtractAuditQueryFromPrompt(prompt);
+                    var rep = await _deepTools.InspectAuditLogsDeepAsync(aQuery, 25, cancellationToken);
+                    executedTools.Add("DeepSystemIntelligenceAiTools.InspectAuditLogsDeep");
+                    summaryParts.Add(rep.Summary);
+                    actionCards.Add(BuildAuditLogDeepCard(rep));
+                }
+                catch (UnauthorizedAccessException ua)
+                {
+                    executedTools.Add("PolicyGuard.RoleRestricted");
+                    summaryParts.Add(ua.Message);
+                }
             }
 
             if (isCategoryReadIntent)
@@ -2308,7 +2418,9 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
     private static List<ChatMessage> BuildLlmConversationMessages(
         string systemPrompt,
         List<CopilotHistoryMessageDto>? history,
-        string finalUserMessage)
+        string finalUserMessage,
+        string? imageBase64 = null,
+        string? imageMimeType = null)
     {
         var list = new List<ChatMessage> { new(ChatRole.System, systemPrompt) };
 
@@ -2320,6 +2432,33 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
                     ? ChatRole.Assistant
                     : ChatRole.User;
                 list.Add(new ChatMessage(role, h.Content));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(imageBase64))
+        {
+            try
+            {
+                var cleanBase64 = imageBase64.Contains(',') ? imageBase64[(imageBase64.IndexOf(',') + 1)..] : imageBase64;
+                var bytes = Convert.FromBase64String(cleanBase64.Trim());
+                if (bytes.Length > 0 && bytes.Length <= 5 * 1024 * 1024)
+                {
+                    var mime = string.IsNullOrWhiteSpace(imageMimeType) ? "image/jpeg" : imageMimeType.Trim();
+                    var userText = string.IsNullOrWhiteSpace(finalUserMessage)
+                        ? "Please scan this uploaded image (supplier invoice, waybill, or shelf tag), extract all products, quantities, costs, batch numbers, and expiry dates, and call MatchExtractedInvoiceItems."
+                        : finalUserMessage;
+                    var contents = new List<AIContent>
+                    {
+                        new TextContent(userText),
+                        new DataContent(bytes, mime)
+                    };
+                    list.Add(new ChatMessage(ChatRole.User, contents));
+                    return list;
+                }
+            }
+            catch
+            {
+                // Ignore malformed base64 and fall back to text-only message
             }
         }
 
@@ -2624,8 +2763,10 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
         if (barcodeMatch.Success)
             return barcodeMatch.Groups[1].Value.Trim();
 
+        // Strip store/location prepositional clauses like "for Lagos store" or "in Abuja branch"
+        var withoutStoreClause = Regex.Replace(prompt, @"\b(?:for|in|at|from)\s+[A-Za-z0-9\s]{2,30}\b(?:store|stores|branch|branches|shop|mall|warehouse|outlet)\b", " ", RegexOptions.IgnoreCase);
         // Strip common retail question words to isolate product name (e.g. "What's the stock level of Fanta products for all stores..." -> "Fanta")
-        var cleaned = Regex.Replace(prompt, @"[?!,.:;""'()]", " ");
+        var cleaned = Regex.Replace(withoutStoreClause, @"[?!,.:;""'()]", " ");
         var stopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "what", "whats", "is", "are", "the", "a", "an", "of", "for", "in", "on", "at", "to", "from", "by", "with",
@@ -2812,6 +2953,69 @@ public class PosCopilotOrchestrator : IPosCopilotOrchestrator
             PrimaryActionEndpoint: "/api/ai/intelligence/expiring-deliveries",
             Payload: rep
         );
+
+    private static CopilotActionCardDto BuildDailyBriefingCard(AiDailyBriefingReportDto rep) =>
+        new(
+            CardType: "DailyBriefingCard",
+            Title: $"Daily Retail Briefing ({rep.TotalAlerts} Alert(s))",
+            Subtitle: rep.TotalAlerts == 0
+                ? $"All clear across your {rep.RoleScope} scope"
+                : $"{rep.CriticalAlerts} critical • {rep.ExpiringWithin14DaysCount} expiry • {rep.StockoutRiskCount} low stock • {rep.PendingDeliveryCount} pending deliveries",
+            StatusBadge: rep.CriticalAlerts > 0 ? $"{rep.CriticalAlerts} Critical" : (rep.TotalAlerts > 0 ? "Attention" : "All Clear"),
+            Severity: rep.CriticalAlerts > 0 ? "Danger" : (rep.TotalAlerts > 0 ? "Warning" : "Success"),
+            PrimaryActionLabel: "Open Dashboard",
+            PrimaryActionEndpoint: "/api/ai/intelligence/daily-briefing",
+            Payload: rep
+        );
+
+    private static CopilotActionCardDto BuildInvoiceScanDraftCard(AiInvoiceScanDraftResultDto rep) =>
+        new(
+            CardType: "InvoiceScanDraft",
+            Title: $"Scanned Document ({rep.TotalLinesExtracted} Line(s))",
+            Subtitle: $"{rep.MatchedCatalogCount} matched SKU(s) • {rep.NewProductCount} new product(s)" +
+                      (!string.IsNullOrWhiteSpace(rep.SupplierName) ? $" • Supplier: {rep.SupplierName}" : ""),
+            StatusBadge: "Vision Scan Ready",
+            Severity: "Primary",
+            PrimaryActionLabel: "Open Inventory Page",
+            PrimaryActionEndpoint: "/api/ai/inventory/update-interactive",
+            Payload: rep
+        );
+
+    private static string NormalizeLocalRetailPhrasing(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return string.Empty;
+        var p = prompt;
+        // Map common Nigerian English & Pidgin retail phrasings to standard intents cleanly
+        p = Regex.Replace(p, @"\bwho\s+sell\s+pass\b", "who is best selling staff", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwhich\s+staff\s+sell\s+pass\b", "who is best selling staff", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwhich\s+shop\s+sell\s+pass\b", "which store performs better", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwhich\s+branch\s+sell\s+pass\b", "which store performs better", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bhow\s+much\s+we\s+dey\s+sell\b", "what is the selling price of", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bhow\s+much\s+be\b", "what is the selling price of", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bremain\s+for\b", "stock level left in", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bdey\s+ground\b", "stock level available", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwhich\s+card\s+dem\s+use\s+buy\b", "which card purchased", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwho\s+touch\b", "who modified audit log", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bwho\s+run\s+am\b", "who did this audit log", RegexOptions.IgnoreCase);
+        p = Regex.Replace(p, @"\bshop\b", "store", RegexOptions.IgnoreCase);
+        return p;
+    }
+
+    private static string FormatToolProgressLabel(string toolName) => toolName switch
+    {
+        "InspectProductDeepDetails" => "📦 Checking store stock, prices, barcodes, expiry & deliveries...",
+        "InspectCustomerDeepProfile" => "👤 Loading customer 360° profile, loyalty & gift cards...",
+        "InspectCategoriesDeep" => "🗂️ Calculating category stock & valuation...",
+        "GetStaffPerformanceLeaderboard" => "🏆 Ranking staff & cashier sales performance...",
+        "GetTerminalPerformanceLeaderboard" => "🖥️ Ranking POS terminal sales & live status...",
+        "InspectTillSessionsDeep" => "💵 Auditing till sessions & cash drawer variances...",
+        "InspectPurchaseAndCardForensics" => "🔎 Tracing buyers, cashiers & gift cards (Registered vs Anonymous)...",
+        "InspectAuditLogsDeep" => "🛡️ Searching security audit trail & field changes...",
+        "InspectExpiringBatchesAndDeliveries" => "⏰ Scanning batch expiry dates & recent deliveries...",
+        "GetProactiveDailyBriefing" => "☀️ Compiling live Daily Retail Briefing...",
+        "MatchExtractedInvoiceItems" => "📄 Matching scanned invoice lines against catalog SKUs...",
+        _ => $"⚡ Executing {toolName}..."
+    };
 
     private static bool IsExplicitOnboardingRequest(string lower)
     {

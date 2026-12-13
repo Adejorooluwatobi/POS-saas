@@ -520,6 +520,33 @@ public class MultiProviderChatClient : IChatClient, IAiProviderManager
                 ? "system"
                 : (msg.Role == ChatRole.Assistant ? "assistant" : "user");
 
+            var imageParts = msg.Contents.OfType<DataContent>().ToList();
+            if (roleStr == "user" && imageParts.Count > 0)
+            {
+                var contentParts = new List<object>();
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    contentParts.Add(new { type = "text", text = msg.Text });
+                }
+                foreach (var img in imageParts)
+                {
+                    var mime = string.IsNullOrWhiteSpace(img.MediaType) ? "image/jpeg" : img.MediaType;
+                    var b64 = Convert.ToBase64String(img.Data.ToArray());
+                    contentParts.Add(new
+                    {
+                        type = "image_url",
+                        image_url = new { url = $"data:{mime};base64,{b64}" }
+                    });
+                }
+
+                result.Add(new
+                {
+                    role = roleStr,
+                    content = contentParts
+                });
+                continue;
+            }
+
             result.Add(new
             {
                 role = roleStr,

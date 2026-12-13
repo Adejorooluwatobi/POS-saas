@@ -309,3 +309,53 @@ public record AiExpiringAndDeliveryReportDto(
     List<AiProductDeliveryOriginDto> RecentDeliveries,
     string Summary
 );
+
+// ── 9. Proactive Morning Briefing & Loss/Anomaly Alerts (Wave A #2) ───────
+
+public record AiDailyBriefingAlertDto(
+    string Category,        // "Expiry" | "Stockout" | "Delivery" | "CashVariance" | "VoidAnomaly"
+    string Severity,        // "Critical" | "Warning" | "Info"
+    string Title,
+    string Detail,
+    string SuggestedPrompt
+);
+
+public record AiDailyBriefingReportDto(
+    DateTimeOffset GeneratedAt,
+    string RoleScope,
+    int TotalAlerts,
+    int CriticalAlerts,
+    int ExpiringWithin14DaysCount,
+    int StockoutRiskCount,
+    int PendingDeliveryCount,
+    int CashVarianceCount,
+    int ElevatedVoidStaffCount,
+    List<AiDailyBriefingAlertDto> Alerts,
+    string Summary
+);
+
+// ── 10. Vision Invoice / Waybill / Shelf-Tag Extraction Draft (Wave B #1) ─
+
+public record AiInvoiceLineDraftDto(
+    string ExtractedName,
+    string? MatchedProductName,
+    string? MatchedSku,
+    Guid? MatchedVariantId,
+    bool ExistsInCatalog,
+    int Quantity,
+    decimal? UnitCost,
+    decimal? SuggestedSellingPrice,
+    string? BatchNumber,
+    string? ExpiryDate,
+    string RecommendedAction // "AddStock" | "CreateProduct"
+);
+
+public record AiInvoiceScanDraftResultDto(
+    string? SupplierName,
+    string? DocumentReference,
+    int TotalLinesExtracted,
+    int MatchedCatalogCount,
+    int NewProductCount,
+    List<AiInvoiceLineDraftDto> Lines,
+    string Summary
+);

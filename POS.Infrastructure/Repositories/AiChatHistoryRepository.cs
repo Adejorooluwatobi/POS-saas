@@ -13,3 +13,8 @@ public class AiChatMessageRepository : GenericRepository<AiChatMessage>, IAiChat
 {
     public AiChatMessageRepository(RetailOsDbContext context) : base(context) { }
 }
+
+public class AiChatAttachmentRepository : GenericRepository<AiChatAttachment>, IAiChatAttachmentRepository
+{
+    public AiChatAttachmentRepository(RetailOsDbContext context) : base(context) { }
+}

@@ -5,7 +5,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using POS.AI.Models;
+using POS.AI.Storage;
 using POS.Domain.Entities;
 using POS.Domain.Interfaces;
 using POS.Domain.Repositories;
@@ -17,7 +19,10 @@ public interface IAiChatHistoryService
     Task<List<AiChatSessionSummaryDto>> ListSessionsAsync(string? search = null, int limit = 30, CancellationToken cancellationToken = default);
     Task<AiChatSessionDetailDto?> GetSessionDetailAsync(Guid sessionId, CancellationToken cancellationToken = default);
     Task<Guid?> SaveTurnAsync(Guid? sessionId, Guid? storeId, string userPrompt, CopilotChatResponseDto assistantResponse, CancellationToken cancellationToken = default);
+    Task<(Guid? SessionId, Guid? AssistantMessageId)> SaveTurnWithIdsAsync(Guid? sessionId, Guid? storeId, string userPrompt, CopilotChatResponseDto assistantResponse, CancellationToken cancellationToken = default);
+    Task<(Guid? SessionId, Guid? UserMessageId, Guid? AssistantMessageId)> SaveTurnWithMessageIdsAsync(Guid? sessionId, Guid? storeId, string userPrompt, CopilotChatResponseDto assistantResponse, CancellationToken cancellationToken = default);
     Task<bool> AppendMessageAsync(Guid sessionId, AppendAiChatMessageRequestDto request, CancellationToken cancellationToken = default);
+    Task<bool> SetMessageFeedbackAsync(Guid messageId, AiMessageFeedbackRequestDto request, CancellationToken cancellationToken = default);
     Task<bool> ArchiveSessionAsync(Guid sessionId, CancellationToken cancellationToken = default);
     Task<int> ArchiveAllSessionsAsync(CancellationToken cancellationToken = default);
 }
@@ -28,6 +33,7 @@ public class AiChatHistoryService : IAiChatHistoryService
     private readonly IAiChatMessageRepository _messageRepository;
     private readonly ITenantContext _tenantContext;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IAiFileStorageProvider? _fileStorageProvider;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -38,12 +44,14 @@ public class AiChatHistoryService : IAiChatHistoryService
         IAiChatSessionRepository sessionRepository,
         IAiChatMessageRepository messageRepository,
         ITenantContext tenantContext,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IAiFileStorageProvider? fileStorageProvider = null)
     {
         _sessionRepository = sessionRepository;
         _messageRepository = messageRepository;
         _tenantContext = tenantContext;
         _unitOfWork = unitOfWork;
+        _fileStorageProvider = fileStorageProvider;
     }
 
     public async Task<List<AiChatSessionSummaryDto>> ListSessionsAsync(
@@ -107,6 +115,10 @@ public class AiChatHistoryService : IAiChatHistoryService
         if (session == null)
             return null;
 
+        var attachmentsByMsg = _fileStorageProvider != null
+            ? await _fileStorageProvider.GetAttachmentsForSessionAsync(session.Id, cancellationToken)
+            : new Dictionary<Guid, AiAttachmentSummaryDto>();
+
         var orderedMessages = session.Messages
             .OrderBy(m => m.CreatedAt)
             .Select(m => new AiChatMessageDto(
@@ -116,7 +128,10 @@ public class AiChatHistoryService : IAiChatHistoryService
                 Provider: m.ProviderUsed,
                 Tools: DeserializeList<string>(m.ExecutedToolsJson),
                 ActionCards: DeserializeList<object>(m.ActionCardsJson),
-                CreatedAt: m.CreatedAt
+                CreatedAt: m.CreatedAt,
+                FeedbackRating: m.FeedbackRating,
+                FeedbackNote: m.FeedbackNote,
+                Attachment: attachmentsByMsg.TryGetValue(m.Id, out var att) ? att : null
             ))
             .ToList();
 
@@ -137,8 +152,30 @@ public class AiChatHistoryService : IAiChatHistoryService
         CopilotChatResponseDto assistantResponse,
         CancellationToken cancellationToken = default)
     {
+        var (savedSessionId, _) = await SaveTurnWithIdsAsync(sessionId, storeId, userPrompt, assistantResponse, cancellationToken);
+        return savedSessionId;
+    }
+
+    public async Task<(Guid? SessionId, Guid? AssistantMessageId)> SaveTurnWithIdsAsync(
+        Guid? sessionId,
+        Guid? storeId,
+        string userPrompt,
+        CopilotChatResponseDto assistantResponse,
+        CancellationToken cancellationToken = default)
+    {
+        var (sid, _, amid) = await SaveTurnWithMessageIdsAsync(sessionId, storeId, userPrompt, assistantResponse, cancellationToken);
+        return (sid, amid);
+    }
+
+    public async Task<(Guid? SessionId, Guid? UserMessageId, Guid? AssistantMessageId)> SaveTurnWithMessageIdsAsync(
+        Guid? sessionId,
+        Guid? storeId,
+        string userPrompt,
+        CopilotChatResponseDto assistantResponse,
+        CancellationToken cancellationToken = default)
+    {
         if (!_tenantContext.UserId.HasValue)
-            return sessionId;
+            return (sessionId, null, null);
 
         var userId = _tenantContext.UserId.Value;
         var now = DateTimeOffset.UtcNow;
@@ -152,7 +189,6 @@ public class AiChatHistoryService : IAiChatHistoryService
             session = found.FirstOrDefault();
         }
 
-        var isNew = session == null;
         if (session == null)
         {
             var cleanPrompt = (userPrompt ?? string.Empty).Trim();
@@ -203,7 +239,36 @@ public class AiChatHistoryService : IAiChatHistoryService
         await _messageRepository.AddAsync(assistantMsg);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return session.Id;
+        return (session.Id, userMsg.Id, assistantMsg.Id);
+    }
+
+    public async Task<bool> SetMessageFeedbackAsync(
+        Guid messageId,
+        AiMessageFeedbackRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_tenantContext.UserId.HasValue || messageId == Guid.Empty)
+            return false;
+
+        var userId = _tenantContext.UserId.Value;
+        var matches = await SafeToListAsync(
+            _messageRepository.GetQueryable()
+                .Include(m => m.Session)
+                .Where(m => m.Id == messageId && m.Session.UserId == userId && !m.Session.IsArchived),
+            cancellationToken);
+
+        var msg = matches.FirstOrDefault();
+        if (msg == null)
+            return false;
+
+        msg.FeedbackRating = request.Rating == 0 ? null : (request.Rating > 0 ? (short)1 : (short)-1);
+        msg.FeedbackNote = string.IsNullOrWhiteSpace(request.Note)
+            ? null
+            : (request.Note.Trim().Length > 500 ? request.Note.Trim()[..500] : request.Note.Trim());
+
+        _messageRepository.Update(msg);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return true;
     }
 
     public async Task<bool> AppendMessageAsync(
@@ -308,5 +373,5 @@ public class AiChatHistoryService : IAiChatHistoryService
     }
 
     private static async Task<List<T>> SafeToListAsync<T>(IQueryable<T> query, CancellationToken cancellationToken)
-        => query is IAsyncEnumerable<T> ? await query.ToListAsync(cancellationToken) : query.ToList();
+        => query.Provider is IAsyncQueryProvider ? await query.ToListAsync(cancellationToken) : query.ToList();
 }
