@@ -23,7 +23,15 @@ public class UpdateRoleCommandHandler : IRequestHandler<UpdateRoleCommand>
         var entity = await _repository.GetByIdAsync(request.Id)
             ?? throw new KeyNotFoundException($"Role {request.Id} not found.");
 
+        var roleName = request.Dto.Name?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(roleName))
+            throw new InvalidOperationException("Role name is required.");
+
+        if (await _repository.ExistsByNameAsync(entity.TenantId, roleName, entity.Id))
+            throw new InvalidOperationException($"A role named '{roleName}' already exists in your organization.");
+
         _mapper.Map(request.Dto, entity);
+        entity.Name = roleName;
         _repository.Update(entity);
         await _uow.SaveChangesAsync(cancellationToken);
     }
