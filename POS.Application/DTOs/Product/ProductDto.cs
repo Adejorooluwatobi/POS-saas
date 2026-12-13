@@ -6,6 +6,7 @@ public class ProductDto
 {
     public Guid Id { get; set; }
     public Guid? CategoryId { get; set; }
+    public string? CategoryName { get; set; }
     public string MasterSku { get; set; } = default!;
     public string Name { get; set; } = default!;
     public string? Brand { get; set; }
