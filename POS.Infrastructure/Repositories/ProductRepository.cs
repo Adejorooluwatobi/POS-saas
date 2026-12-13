@@ -14,6 +14,7 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
     public override async Task<IEnumerable<Product>> GetAllAsync()
     {
         return await _context.Products
+            .Include(p => p.Category)
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
             .Include(p => p.Variants)
@@ -27,6 +28,7 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
     public override async Task<Product?> GetByIdAsync(Guid id)
     {
         return await _context.Products
+            .Include(p => p.Category)
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
             .Include(p => p.Variants)
@@ -40,6 +42,7 @@ public class ProductRepository : GenericRepository<Product>, IProductRepository
     public override async Task<POS.Domain.Common.PagedResult<Product>> GetPagedAsync(int pageNumber, int pageSize)
     {
         var query = _context.Products
+            .Include(p => p.Category)
             .Include(p => p.Variants)
                 .ThenInclude(v => v.Barcodes)
             .Include(p => p.Variants)
